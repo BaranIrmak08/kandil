@@ -410,3 +410,19 @@ body.sanal-surukleniyor, body.sanal-surukleniyor * { cursor: ns-resize !importan
 .sozlesme-onay input { width: 16px; height: 16px; }
 .sozlesme-kabul:disabled { opacity: .45; cursor: not-allowed; }
 .sozlesme-uyari { color: #f7a600; margin-top: 10px; }
+
+/* Güncelleme penceresi */
+.guncelleme-arka { z-index: 290; }
+.guncelleme { width: 620px; }
+.guncelleme .p-ust { gap: 10px; }
+.gn-ozet { font-size: 13px; color: var(--soluk); margin-bottom: 10px; }
+.gn-notlar { font-size: 14px; line-height: 1.5; max-height: 46vh; overflow-y: auto; border: 1px solid var(--cizgi); border-radius: 6px; padding: 6px 14px; }
+.gn-notlar p { margin: 8px 0; }
+.gn-notlar ul { padding-left: 20px; margin: 6px 0; }
+.gn-notlar li { margin-bottom: 6px; }
+.gn-notlar code { background: var(--ustune); padding: 1px 5px; border-radius: 3px; font-size: 13px; }
+.gn-notlar a { color: var(--mavi); }
+.gn-baslik { font-weight: 600; margin: 12px 0 4px; }
+.gn-durum { margin-top: 12px; font-size: 14px; color: var(--mavi); }
+.gn-durum.hata { color: #f7a600; }
+.guncelleme .p-dugme:disabled { opacity: .5; cursor: default; }

@@ -3,17 +3,19 @@
 Çalıştır:  python -I -u sunucu/sunucu.py   ->  http://localhost:8765
 Yalnızca okuma yapar, hiçbir yere emir göndermez.
 """
-import asyncio, base64, json, os, re, sys, time
+import asyncio, base64, json, os, re, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from aiohttp import web, ClientSession, WSMsgType
+from aiohttp import web, ClientSession, ClientTimeout, WSMsgType
 from semboller import Kayit, ZAMAN_DILIMLERI, tanim, kod_bul, ad_dizini, katalog_adlari, standart_ad
 from mt5_kaynak import MT5, SAAT, utc2srv, srv2utc
 import binance_kaynak as binance
 from akis import AkisYoneticisi
 import sanal
+import guncelleyici
+from surum import SURUM
 
 PIYASA_ADI = {"binance": "spot", "vadeli": "vadeli"}  # bizim kaynak adı -> Binance piyasası
 
@@ -1026,8 +1028,14 @@ async def api_sanal_pozisyon(req):
 
 
 async def api_kapat(req):
-    """Başlatıcının 'kapat' komutu: sunucuyu düzgünce kapatır (yalnızca bu bilgisayardan).
-    Önce Kandil'in gizli açtığı MT5 kapatılır (kullanıcının kendi açtığına dokunulmaz)."""
+    """Başlatıcının 'kapat' komutu: sunucuyu düzgünce kapatır (yalnızca bu bilgisayardan)."""
+    await duzgun_kapat()
+    return web.json_response({"tamam": True})
+
+
+async def duzgun_kapat(sonra=None):
+    """Önce Kandil'in gizli açtığı MT5 kapatılır (kullanıcının kendi açtığına dokunulmaz), sanal işlem kaydedilir,
+    sonra süreç biter. sonra: çıkmadan hemen önce çalışacak iş (güncellemeden sonra yeni sunucuyu başlatmak gibi)."""
     try:
         await asyncio.wait_for(m5(kaynak_mt5.kapat), 30)
     except Exception as e:
@@ -1038,8 +1046,83 @@ async def api_kapat(req):
         motor.kapat()
     except Exception as e:
         print("Sanal işlem kapatılırken hata:", e, flush=True)
+    if sonra:
+        try:
+            sonra()
+        except Exception as e:
+            print("Kapanırken hata:", e, flush=True)
     asyncio.get_running_loop().call_later(0.3, lambda: os._exit(0))
-    return web.json_response({"tamam": True})
+
+
+# ---------- Güncelleme ----------
+guncelleme = {"bilgi": None, "zaman": 0, "suruyor": False}
+
+
+async def guncelleme_denetle(app, zorla=False):
+    """GitHub'daki son sürüm (30 dk önbellekli). İnternet yoksa ya da GitHub yanıt vermezse hata döner, program etkilenmez."""
+    yanit = {"mevcut": SURUM, "gelistirme": guncelleyici.gelistirme_kopyasi(KOK), "son": None, "var": False}
+    if zorla or time.time() - guncelleme["zaman"] > 1800 or not guncelleme["bilgi"]:
+        try:
+            basliklar = {"Accept": "application/vnd.github+json", "User-Agent": "Kandil-guncelleyici"}
+            async with app["oturum"].get(guncelleyici.API, headers=basliklar, timeout=ClientTimeout(total=10)) as r:
+                if r.status != 200:
+                    raise RuntimeError(f"GitHub yanıtı {r.status}")
+                guncelleme["bilgi"] = guncelleyici.surum_bilgisi(await r.json(content_type=None))
+                guncelleme["zaman"] = time.time()
+        except Exception as e:
+            yanit["hata"] = f"Son sürüm denetlenemedi: {e}"
+            return yanit
+    yanit["son"] = guncelleme["bilgi"]
+    yanit["var"] = guncelleyici.yeni_mi(guncelleme["bilgi"]["surum"])
+    return yanit
+
+
+async def api_guncelleme(req):
+    if req.query.get("yerel") == "1":  # yalnızca kurulu sürüm (internete gitmez)
+        return web.json_response({"mevcut": SURUM, "gelistirme": guncelleyici.gelistirme_kopyasi(KOK)})
+    return web.json_response(await guncelleme_denetle(req.app, req.query.get("zorla") == "1"))
+
+
+def yeni_sunucuyu_baslat():
+    """Güncellemeden sonra: aynı Python ile yeni sunucuyu arka planda başlat. Yeni sunucu bu süreç portu bırakana
+    kadar bekler (GRAFIK_BEKLE) ve günlüğünü veri/sunucu.log'a yazar."""
+    bayrak = (0x00000008 | 0x00000200) if os.name == "nt" else 0  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen([sys.executable, "-I", "-u", str(Path(__file__).resolve())], cwd=str(KOK), env={**os.environ, "GRAFIK_BEKLE": "1"},
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=bayrak, close_fds=True)
+
+
+async def api_guncelle(req):
+    """Son sürümü indirip kurar, sonra sunucuyu yeniden başlatır. Pencere yeni sürüm yanıt verene kadar bekleyip yenilenir."""
+    if guncelleme["suruyor"]:
+        return web.json_response({"hata": "Güncelleme zaten sürüyor."}, status=409)
+    bilgi = await guncelleme_denetle(req.app, zorla=True)
+    if bilgi["gelistirme"]:
+        return web.json_response({"hata": "Bu klasör bir git deposu (geliştirme kopyası): güncellemeyi git ile yap."}, status=400)
+    if bilgi.get("hata") or not bilgi["var"]:
+        return web.json_response({"hata": bilgi.get("hata") or f"Zaten en son sürüm kurulu ({SURUM})."}, status=400)
+    son = bilgi["son"]
+    if not guncelleyici.indirme_izinli(son.get("zip")):
+        return web.json_response({"hata": "Sürümde indirilecek paket bulunamadı."}, status=400)
+    guncelleme["suruyor"] = True
+    try:
+        print(f"Güncelleme indiriliyor: {son['zip']}", flush=True)
+        async with req.app["oturum"].get(son["zip"], headers={"User-Agent": "Kandil-guncelleyici"}, timeout=ClientTimeout(total=600)) as r:
+            if r.status != 200:
+                raise RuntimeError(f"İndirme başarısız (HTTP {r.status})")
+            parcalar, boy = [], 0
+            async for p in r.content.iter_chunked(1 << 16):
+                boy += len(p)
+                if boy > guncelleyici.EN_BUYUK_PAKET:
+                    raise RuntimeError("Paket beklenenden çok büyük")
+                parcalar.append(p)
+        sonuc = await asyncio.get_running_loop().run_in_executor(None, guncelleyici.kur, b"".join(parcalar), KOK, son["surum"], lambda *a: print(*a, flush=True))
+    except Exception as e:
+        guncelleme["suruyor"] = False
+        print("Güncelleme hatası:", e, flush=True)
+        return web.json_response({"hata": str(e)}, status=500)
+    # Yanıt pencereye ulaşsın, sonra kapan ve yeni sürümle yeniden başla
+    asyncio.get_running_loop().call_later(0.5, lambda: asyncio.ensure_future(duzgun_kapat(sonra=yeni_sunucuyu_baslat)))
+    return web.json_response({"tamam": True, **sonuc})
 
 
 async def ana_sayfa(req):
@@ -1135,6 +1218,8 @@ def uygulama():
     app.router.add_get("/api/durum", api_durum_al)
     app.router.add_put("/api/durum", api_durum_yaz)
     app.router.add_post("/api/kapat", api_kapat)
+    app.router.add_get("/api/guncelleme", api_guncelleme)
+    app.router.add_post("/api/guncelleme", api_guncelle)
     app.router.add_get("/api/gostergeler", api_gostergeler)
     app.router.add_get("/api/gosterge", api_gosterge_al)
     app.router.add_put("/api/gosterge", api_gosterge_yaz)
@@ -1173,6 +1258,16 @@ def port_bos_mu(port):
 
 
 if __name__ == "__main__":
+    if os.environ.pop("GRAFIK_BEKLE", None):
+        # Güncellemeden sonra kendini yeniden başlatan sunucu: eski süreç portu bırakana kadar bekle, günlüğü dosyaya yaz
+        for _ in range(150):
+            if port_bos_mu(PORT):
+                break
+            time.sleep(0.2)
+        try:
+            sys.stdout = sys.stderr = open(VERI / "sunucu.log", "w", encoding="utf-8", buffering=1)
+        except OSError:
+            pass
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
     # Kandil zaten açıksa ikinci sunucu hiçbir şeye (MT5 dahil) dokunmadan çıkar. aiohttp portu açılış işlerinden SONRA
     # bağladığı için bu denetim yapılmazsa ikinci kopya önce MT5'i açıp kapatır, ilk kopyayla çekişir.

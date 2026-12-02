@@ -1,6 +1,7 @@
 // Grafik ayarları (TradingView: Ayarlar penceresi). Değerler sunucudaki durum dosyasında saklanır.
 import { kayit, disariKapat } from "./yardim.js";
 import { pencere, baslik, satir, onayKutusu, secim, sayiGir, renkSec, dugme, sor, bildirim } from "./pencere.js";
+import { guncellemeDenetle, kuruluSurum } from "./guncelleme.js";
 
 export const VARSAYILAN = {
   // Sembol
@@ -109,6 +110,13 @@ export function ayarlarPenceresi(baslangicSekme = 0) {
       satir(k, "", onayKutusu(a().sesliAlarm, d("sesliAlarm"), "Alarm çalınca ses çal"));
       const b = dugme("Tarayıcı bildirimlerine izin ver", () => Notification?.requestPermission?.().then(s => bildirim(s === "granted" ? "Bildirimler açık" : "Bildirim izni verilmedi")), "ikincil");
       satir(k, "Masaüstü bildirimi", b);
+    } },
+    { ad: "⟳ Güncelleme", ciz: k => {
+      baslik(k, "Güncelleme");
+      const s = yazi("…"); satir(k, "Kurulu sürüm", s); kuruluSurum().then(v => (s.textContent = v));
+      satir(k, "", dugme("Güncellemeleri denetle", () => guncellemeDenetle({ elle: true }), "ikincil"));
+      if (kayit.veri.guncellemeAtla) satir(k, "Atlanan sürüm", yazi(`${kayit.veri.guncellemeAtla} (denetleyince yine kurabilirsin)`));
+      satir(k, "", yazi("Kandil her açılışta GitHub'daki son sürüme bakar; yeni sürüm varsa sorar. Güncelleme çizimlere, ayarlara, alarmlara, sanal hesaplara ve kendi göstergelerine dokunmaz."));
     } },
   ];
   function yazi(t) { const s = document.createElement("span"); s.className = "p-ek"; s.textContent = t; return s; }

@@ -142,6 +142,18 @@ Sunucu yalnızca bu bilgisayardan erişilebilir (`127.0.0.1`). Başka web sitele
 
 İlk açılışta kullanım koşulları ve sorumluluk reddi çıkar; okuyup kabul edince bir daha görünmez. Aynı anda `veri/` klasörü oluşur. Ayarların, çizimlerin, listelerin ve sanal hesapların orada durur. Yedek almak istersen bu klasörü kopyalaman yeter.
 
+### Güncelleme
+
+Kandil her açılışta GitHub'daki son sürüme bakar. Yeni sürüm varsa sürüm notlarıyla birlikte sorar:
+
+- **Şimdi güncelle:** yeni sürüm indirilir, kurulur, Kandil kendini yeniden başlatır. Birkaç saniye sürer.
+- **Sonra:** bir sonraki açılışta yine sorar.
+- **Bu sürümü atla:** o sürüm bir daha sorulmaz. Daha yeni bir sürüm çıkınca yine sorar.
+
+Güncelleme `veri/` klasörüne (ayarlar, çizimler, alarmlar, sanal hesaplar) ve `gostergeler/benim/` klasörüne (kendi göstergelerin) dokunmaz. Değişen dosyaların eski hâli `veri/guncelleme/` içinde saklanır. Elle denetlemek için: **Ayarlar › Güncelleme › Güncellemeleri denetle**. Program yalnızca GitHub'a "son sürüm hangisi" diye sorar, hiçbir bilgi göndermez.
+
+0.1.1 ya da daha eski bir sürüm kullanıyorsan bu özellik sende yok: bir kereliğine yeni zip'i indirip `veri/` klasörünü yeni klasöre kopyala. Sonraki sürümler kendiliğinden gelir.
+
 <details>
 <summary><b>MetaTrader 5 kurulumu (forex, endeks, emtia ve hisse için, ~5 dakika)</b></summary>
 
@@ -198,7 +210,7 @@ Evet. Kripto grafikleri, göstergeler, çizimler, alarmlar, tekrar oynatma ve kr
 Hayır. Kandil yalnızca fiyat okur. MT5'e ya da Binance'e hiçbir emir göndermez. Bunu testler de denetler.
 
 **Verilerim nerede?**
-Programın `veri/` klasöründe, yalnızca senin bilgisayarında. Kandil hiçbir yere veri göndermez. Yalnızca Binance'ten ve MT5'ten fiyat alır.
+Programın `veri/` klasöründe, yalnızca senin bilgisayarında. Kandil hiçbir yere veri göndermez. Yalnızca Binance'ten ve MT5'ten fiyat alır, açılışta da GitHub'a son sürümün hangisi olduğunu sorar.
 
 **TradingView'daki Pine kodlarını çalıştırabilir miyim?**
 Kodu açık olan çoğu göstergeyi kopyalayıp yapıştırabilirsin. Pine kodları [PineTS](https://github.com/LuxAlgo/PineTS) ile çalışır. Kodu gizli göstergeler hiçbir şekilde çalıştırılamaz.

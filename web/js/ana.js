@@ -13,6 +13,7 @@ import { Editor } from "./editor.js";
 import { bildirim, sor } from "./pencere.js";
 import { SanalIslem } from "./sanal.js";
 import { sozlesmeDenetle } from "./sozlesme.js";
+import { guncellemeDenetle } from "./guncelleme.js";
 
 const DUZENLER = {
   "1": { ad: "Tek grafik", sayi: 1, izgara: "1fr / 1fr" },
@@ -37,7 +38,8 @@ const uyg = {
 
   async basla() {
     await kayit.yukle();
-    sozlesmeDenetle(); // ilk açılışta kullanım koşulları (kabul edilene kadar programın önünde durur)
+    // İlk açılışta kullanım koşulları (kabul edilene kadar programın önünde durur); ardından yeni sürüm var mı
+    sozlesmeDenetle().then(() => setTimeout(() => guncellemeDenetle(), 2000));
     ayarlar.yukle();
     const ilk = await veri.semboller(), { semboller: liste, mt5, mt5Neden } = ilk;
     this.listeBilgiAl(ilk);
