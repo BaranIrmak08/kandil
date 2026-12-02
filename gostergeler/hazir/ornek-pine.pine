@@ -1,0 +1,37 @@
+//@version=6
+// ÖRNEK: Pine Script köprüsünün desteklediği çizimler (TradingView'dan kopyalanan kodlar da böyle çalışır)
+indicator("Örnek: Pine köprüsü", shorttitle = "Pine örnek", overlay = true)
+
+uzun = input.int(20, "EMA uzunluğu", minval = 1, group = "Hesap")
+htf = input.timeframe("240", "Üst zaman dilimi", group = "Hesap")
+renk1 = input.color(color.orange, "EMA rengi", group = "Görünüm")
+boya = input.bool(true, "Mumları boya", group = "Görünüm")
+
+e = ta.ema(close, uzun)
+r = ta.rsi(close, 14)  // ta.* fonksiyonları her çubukta çağrılmalı (if içinde değil)
+pe = plot(e, "EMA", color = e > e[1] ? color.teal : color.red, linewidth = 2)
+pu = plot(request.security(syminfo.tickerid, htf, close), "Üst TF kapanış", color = renk1, style = plot.style_stepline)
+fill(pe, pu, color = color.new(color.blue, 88), title = "Arası")
+plot(ta.highest(high, 100)[1], "100 çubuk tepe", color.gray, style = plot.style_stepline)
+// hline yalnızca sabit değer alır (TradingView'da da öyle): örnek, girdiden gelen bir seviye. 0 ise çizilmez.
+seviye = input.float(0, "Yatay çizgi (0 = kapalı)", group = "Görünüm")
+hline(seviye > 0 ? seviye : na, "Yatay çizgi", color.gray, linestyle = hline.style_dashed)
+plotshape(ta.crossover(close, e), "Yukarı kesişim", shape.triangleup, location.belowbar, color.lime, size = size.small, text = "AL")
+plotshape(ta.crossunder(close, e), "Aşağı kesişim", shape.triangledown, location.abovebar, color.red, size = size.small, text = "SAT")
+bgcolor(math.abs(close - open) / open > 0.01 ? color.new(color.yellow, 90) : na, title = "Büyük mum")
+barcolor(boya ? (close > e ? color.aqua : color.fuchsia) : na)
+
+var line son = na
+if barstate.islast
+    tepe = ta.highest(high, 30)
+    dip = ta.lowest(low, 30)
+    label.new(bar_index, high, "Son: " + str.tostring(close, format.mintick), style = label.style_label_down, color = color.blue, textcolor = color.white)
+    line.delete(son)
+    son := line.new(bar_index - 30, dip, bar_index, tepe, color = color.yellow, width = 2, extend = extend.right, style = line.style_dashed)
+    box.new(bar_index - 30, tepe, bar_index, dip, border_color = color.purple, bgcolor = color.new(color.purple, 92), text = "30 çubuk")
+    t = table.new(position.top_right, 2, 2, bgcolor = color.new(color.black, 30), border_color = color.gray)
+    table.cell(t, 0, 0, "EMA", text_color = color.white)
+    table.cell(t, 1, 0, str.tostring(e, format.mintick), text_color = color.teal)
+    table.cell(t, 0, 1, "RSI", text_color = color.white)
+    table.cell(t, 1, 1, str.tostring(r, "#.0"), text_color = color.orange)
+alertcondition(ta.crossover(close, e), "EMA yukarı", "Fiyat EMA'yı yukarı kesti")

@@ -1,0 +1,12 @@
+# Çalışırken değişen kişisel veriler (ayarlar, çizimler, alarmlar, günlük)
+veri/
+# Python önbelleği ve geçici dosyalar
+__pycache__/
+*.pyc
+*.tmp
+# Claude oturum ayarları
+.claude/
+
+# Kullanıcının kendi göstergeleri
+gostergeler/benim/*
+!gostergeler/benim/.gitkeep

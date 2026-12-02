@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kandil</title>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="stil.css">
+<script src="kutuphane/klinecharts-10.0.4.min.js"></script>
+</head>
+<body>
+<div id="uygulama">
+  <div id="ust">
+    <button class="dugme" id="sembol-dugme" title="Sembol ara (yazmaya başla)"><span class="ikon" id="sembol-ikon"></span><span id="sembol-ad"></span></button>
+    <button class="dugme ikon-dugme" id="sembol-ekle" title="Sembol karşılaştır">⊕</button>
+    <span class="ayrac"></span>
+    <span id="tf-favoriler"></span>
+    <button class="dugme" id="tf-menu-dugme" title="Zaman dilimi">▾</button>
+    <span class="ayrac"></span>
+    <button class="dugme ikon-dugme" id="tip-dugme" title="Grafik tipi"></button>
+    <span class="ayrac"></span>
+    <button class="dugme" id="gosterge-dugme" title="Göstergeler (/)"><b>ƒx</b> Göstergeler</button>
+    <button class="dugme" id="editor-dugme" title="Gösterge editörü: kendi göstergeni yaz">&lt;/&gt; Editör</button>
+    <span class="ayrac"></span>
+    <button class="dugme" id="alarm-dugme" title="Alarm ekle (Alt+A)">⏰ Alarm</button>
+    <button class="dugme" id="tekrar-dugme" title="Çubuk tekrar oynatma">⏮ Tekrar oynat</button>
+    <span class="ayrac"></span>
+    <button class="dugme ikon-dugme" id="geri-al" title="Geri al (Ctrl+Z)">↶</button>
+    <button class="dugme ikon-dugme" id="yinele" title="Yinele (Ctrl+Y)">↷</button>
+    <span class="bosluk"></span>
+    <span id="baglanti">bağlanıyor…</span>
+    <button class="dugme ikon-dugme" id="duzen-dugme" title="Grafik düzeni">▦</button>
+    <button class="dugme ikon-dugme" id="ayar-dugme" title="Ayarlar">⚙</button>
+    <button class="dugme ikon-dugme" id="tam-ekran" title="Tam ekran">⛶</button>
+    <button class="dugme ikon-dugme" id="foto-dugme" title="Grafik resmi">📷</button>
+    <button class="dugme ikon-dugme" id="yardim-dugme" title="Klavye kısayolları (?)">⌨</button>
+  </div>
+
+  <div id="araclar"></div>
+  <div id="hucreler"></div>
+  <div id="tutamac" title="Sürükleyerek genişlet"></div>
+
+  <div id="sag-panel">
+    <div id="liste-panel" class="panel">
+      <div class="panel-ust"><button class="liste-secici" id="liste-secici">İzleme listesi ▾</button><button class="dugme ikon-dugme" id="liste-ekle" title="Sembol ekle">＋</button></div>
+      <div class="sutunlar"><span>Sembol</span><span>Son</span><span>Değ</span><span>Değ%</span></div>
+      <div id="liste"></div>
+    </div>
+    <div id="alarm-panel" class="panel" hidden></div>
+    <div id="nesne-panel" class="panel" hidden></div>
+  </div>
+  <div id="sag-ikonlar">
+    <button class="dugme" data-p="liste" title="İzleme listesi">☰</button>
+    <button class="dugme" data-p="alarmlar" title="Alarmlar">⏰</button>
+    <button class="dugme" data-p="nesneler" title="Nesne ağacı">⧉</button>
+  </div>
+
+  <div id="islem-panel" hidden></div>
+  <div id="alt">
+    <span id="araliklar"></span>
+    <span class="ayrac"></span>
+    <span id="olcek-dugmeleri"></span>
+    <span id="saat" title="Saat dilimi"></span>
+  </div>
+</div>
+<script type="module" src="js/ana.js"></script>
+</body>
+</html>

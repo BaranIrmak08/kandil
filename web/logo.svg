@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="zemin" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1e222d"/>
+      <stop offset="1" stop-color="#0f1219"/>
+    </linearGradient>
+    <radialGradient id="hale" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffb02e" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ffb02e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="alev" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#ff6a00"/>
+      <stop offset="0.55" stop-color="#ffb02e"/>
+      <stop offset="1" stop-color="#ffe27a"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#zemin)"/>
+  <!-- mumlar -->
+  <line x1="30" y1="52" x2="30" y2="98" stroke="#f23645" stroke-width="3" stroke-linecap="round"/>
+  <rect x="23" y="60" width="14" height="28" rx="2.5" fill="#f23645"/>
+  <line x1="52" y1="58" x2="52" y2="104" stroke="#089981" stroke-width="3" stroke-linecap="round"/>
+  <rect x="45" y="66" width="14" height="30" rx="2.5" fill="#089981"/>
+  <line x1="74" y1="46" x2="74" y2="92" stroke="#089981" stroke-width="3" stroke-linecap="round"/>
+  <rect x="67" y="54" width="14" height="30" rx="2.5" fill="#089981"/>
+  <!-- son mum ve alevi -->
+  <circle cx="98" cy="30" r="20" fill="url(#hale)"/>
+  <line x1="98" y1="44" x2="98" y2="94" stroke="#089981" stroke-width="3" stroke-linecap="round"/>
+  <rect x="91" y="48" width="14" height="38" rx="2.5" fill="#089981"/>
+  <path d="M98 16 C104 24 106 30 103 36 C101 40 95 40 93 36 C90 30 93 24 98 16 Z" fill="url(#alev)"/>
+  <path d="M98 27 C100.5 30 101 33 99.6 35.4 C98.8 36.8 97.2 36.8 96.4 35.4 C95 33 95.6 30 98 27 Z" fill="#fff4c2"/>
+</svg>
