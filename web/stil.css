@@ -398,3 +398,15 @@ body.sanal-surukleniyor, body.sanal-surukleniyor * { cursor: ns-resize !importan
 .gk-alanlar .p-metin { min-height: 34px; height: 34px; resize: vertical; }
 .gk-gorseller { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .gk-gorseller img { height: 70px; border-radius: 4px; cursor: zoom-in; border: 1px solid var(--cizgi); }
+
+/* İlk açılış: kullanım koşulları */
+.sozlesme-arka { z-index: 300; background: rgba(0,0,0,.72); }
+.sozlesme { width: 680px; }
+.sozlesme .p-ust { gap: 10px; }
+.sozlesme-metin { font-size: 14px; line-height: 1.55; }
+.sozlesme-metin ol { padding-left: 20px; margin: 8px 0 4px; }
+.sozlesme-metin li { margin-bottom: 9px; }
+.sozlesme-onay { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; }
+.sozlesme-onay input { width: 16px; height: 16px; }
+.sozlesme-kabul:disabled { opacity: .45; cursor: not-allowed; }
+.sozlesme-uyari { color: #f7a600; margin-top: 10px; }

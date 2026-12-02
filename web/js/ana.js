@@ -12,6 +12,7 @@ import { Tekrar } from "./tekrar.js";
 import { Editor } from "./editor.js";
 import { bildirim, sor } from "./pencere.js";
 import { SanalIslem } from "./sanal.js";
+import { sozlesmeDenetle } from "./sozlesme.js";
 
 const DUZENLER = {
   "1": { ad: "Tek grafik", sayi: 1, izgara: "1fr / 1fr" },
@@ -36,6 +37,7 @@ const uyg = {
 
   async basla() {
     await kayit.yukle();
+    sozlesmeDenetle(); // ilk açılışta kullanım koşulları (kabul edilene kadar programın önünde durur)
     ayarlar.yukle();
     const ilk = await veri.semboller(), { semboller: liste, mt5, mt5Neden } = ilk;
     this.listeBilgiAl(ilk);

@@ -133,14 +133,14 @@ Sunucu yalnızca bu bilgisayardan erişilebilir (`127.0.0.1`). Başka web sitele
 **Gerekenler:** Windows 10 ya da 11 ve Python 3.12 veya yenisi. MetaTrader 5 isteğe bağlıdır; olmazsa yalnızca kripto çalışır.
 
 1. **Python'u kur:** [python.org](https://www.python.org/downloads/) adresinden indir. Kurulumun ilk ekranında **"Add Python to PATH"** kutusunu işaretle.
-2. **Kandil'i indir:** Bu sayfanın üstündeki yeşil **Code** düğmesi › **Download ZIP**. İndirdiğin dosyayı istediğin bir klasöre çıkar.
+2. **Kandil'i indir:** Sağdaki **Releases** bölümünden en son sürümün `Kandil-….zip` dosyasını indir ve istediğin bir klasöre çıkar. (Geliştirme hâlindeki en yeni kod için: yeşil **Code** düğmesi › **Download ZIP**.)
 3. **Paketleri kur:** Klasörün içinde adres çubuğuna `cmd` yazıp Enter'a bas, açılan pencerede şunu çalıştır:
    ```
    python -m pip install -r requirements.txt
    ```
 4. **Aç:** `baslat.vbs` dosyasına çift tıkla. İstersen masaüstüne kısayolunu koy. Kapatmak için pencereyi kapatman yeterli; sunucuyu da durdurmak istersen `kapat.vbs`.
 
-İlk açılışta `veri/` klasörü oluşur. Ayarların, çizimlerin, listelerin ve sanal hesapların orada durur. Yedek almak istersen bu klasörü kopyalaman yeter.
+İlk açılışta kullanım koşulları ve sorumluluk reddi çıkar; okuyup kabul edince bir daha görünmez. Aynı anda `veri/` klasörü oluşur. Ayarların, çizimlerin, listelerin ve sanal hesapların orada durur. Yedek almak istersen bu klasörü kopyalaman yeter.
 
 <details>
 <summary><b>MetaTrader 5 kurulumu (forex, endeks, emtia ve hisse için, ~5 dakika)</b></summary>
