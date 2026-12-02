@@ -121,6 +121,8 @@ class MT5:
         self._isimler = (None, {})
         self._izleyici = None
         self.neden = None            # bağlı değilse neden: "paket" (MetaTrader5 paketi yok) ya da "terminal"
+        self.baslatabilir = True     # terminali Kandil başlatabilir mi: yalnızca açılışta ve pencere yeniden açılınca.
+                                     # Bağlandıktan sonra terminal kapanırsa (kullanıcı kapattı) yeniden AÇILMAZ.
         self._sonraki = 0.0          # başarısız bağlantıdan sonra bir sonraki deneme zamanı (sürekli denemesin)
 
     # ---------- Terminal yönetimi ----------
@@ -199,6 +201,7 @@ class MT5:
     def uyan(self):
         if self.uyku:
             self.uyku = False
+            self.baslatabilir, self._sonraki = True, 0.0  # pencere yeniden açıldı: terminal gerekirse (gizli) açılabilir
             print("Kandil penceresi açıldı: MT5'e bağlanılıyor", flush=True)
             return self.baglan()
         return self.bagli
@@ -379,6 +382,12 @@ class MT5:
             return False
         if time.time() < self._sonraki:  # az önce bağlanamadı: hemen yeniden deneme
             return False
+        if not self.baslatabilir and not mt5_pencere.surecler():
+            # Terminal kapatılmış: kullanıcının kararı. Yeniden AÇILMAZ; MT5'i kendisi açarsa (2 sn'de bir bakılır) ona bağlanılır.
+            if self.bagli or self.neden != "kapali":
+                print("MT5 kapatıldı: Kandil onu yeniden açmayacak (MT5'i kendin açarsan ya da Kandil'i yeniden açarsan bağlanır)", flush=True)
+            self.bagli, self.neden, self._sonraki = False, "kapali", time.time() + 2
+            return False
         try:
             mt5.shutdown()
         except Exception:
@@ -389,16 +398,29 @@ class MT5:
             pid = mt5_pencere.gizli_baslat(yol)
             if pid:
                 self._sahiplen(pid, "açıldı")
+        onceki = {p for p, _ in calisan} | ({self.bizim} if self.bizim else set())
         self.bagli = bool(mt5.initialize(path=yol, timeout=60000) if yol else mt5.initialize())
-        if self.bagli and not calisan and not self.bizim:
-            # Yeri bilinmiyordu, kütüphane terminali kendisi (görünür) açtı: gizle ve sahiplen
-            yeni = next((p for p, _ in mt5_pencere.surecler()), None)
-            w = yeni and mt5_pencere.ana_pencere(yeni)
+        # MetaTrader5 kütüphanesi terminali bulamazsa (ör. kapanmakta olana bağlanırken) kendisi, GÖRÜNÜR açar.
+        # Bizim başlatmadığımız yeni bir terminal belirdiyse: izin varsa gizle ve sahiplen, yoksa hemen kapat.
+        yeniler = [p for p, _ in mt5_pencere.surecler() if p not in onceki]
+        if yeniler and not self.baslatabilir:
+            try:
+                mt5.shutdown()
+            except Exception:
+                pass
+            for p in yeniler:
+                mt5_pencere.kapat(p)
+            print("MT5 kapatılmıştı; kütüphanenin yeniden açtığı terminal kapatıldı (Kandil MT5'i yeniden açmaz)", flush=True)
+            self.bagli, self.neden, self._sonraki = False, "kapali", time.time() + 2
+            return False
+        if self.bagli and yeniler and not self.bizim:
+            w = mt5_pencere.ana_pencere(yeniler[0])
             if w:
                 mt5_pencere.u32.ShowWindow(w[0], mt5_pencere.SW_HIDE)
-                self._sahiplen(yeni, "açıldı")
+                self._sahiplen(yeniler[0], "açıldı")
         if self.bagli:
             self.neden, self._sonraki = None, 0.0
+            self.baslatabilir = False  # bundan sonra terminal kapanırsa yeniden açılmaz
             self._yolu_kaydet()
             for k in self.kodlar:
                 mt5.symbol_select(k, True)
@@ -418,6 +440,11 @@ class MT5:
             return False
         t = mt5.terminal_info() if self.bagli else None
         if t is None:
+            if self.bagli and not self.baslatabilir:
+                # Bağlantı az önce koptu: terminal büyük olasılıkla kapanıyor. Süreci birkaç saniye daha yaşar; o arada
+                # bağlanmaya çalışmak kütüphanenin yeni (görünür) bir terminal açmasına yol açar. Kapanmasını bekle.
+                self.bagli, self._sonraki = False, time.time() + 6
+                return False
             return self.baglan()
         return True
 

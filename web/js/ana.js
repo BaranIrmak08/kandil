@@ -107,10 +107,10 @@ const uyg = {
   mt5Durum(acik, baglaniyor, neden = null) {
     this.mt5 = acik; this.mt5Baglaniyor = !acik && !!baglaniyor; this.mt5Neden = acik ? null : neden;
     const el = document.getElementById("baglanti");
-    el.title = this.mt5Neden ? "Forex, endeks, emtia ve hisse verisi MetaTrader 5'ten gelir. " + (this.mt5Neden === "paket" ? "MetaTrader5 Python paketi kurulu değil." : "MT5 kurulu değil ya da bir hesapla giriş yapılmamış (ücretsiz demo hesap yeter).") + " Kripto (Binance) MT5 olmadan çalışır." : "";
+    el.title = this.mt5Neden ? "Forex, endeks, emtia ve hisse verisi MetaTrader 5'ten gelir. " + (this.mt5Neden === "paket" ? "MetaTrader5 Python paketi kurulu değil." : this.mt5Neden === "kapali" ? "MT5 kapatıldı; Kandil onu kendiliğinden yeniden açmaz. MT5'i açınca ya da Kandil'i yeniden açınca bağlanır." : "MT5 kurulu değil ya da bir hesapla giriş yapılmamış (ücretsiz demo hesap yeter).") + " Kripto (Binance) MT5 olmadan çalışır." : "";
     if (el.className !== "kotu") { el.textContent = this.mt5Yazisi(); el.className = acik ? "iyi" : "uyari"; }
   },
-  mt5Yazisi() { return this.mt5 ? "● Canlı" : this.mt5Baglaniyor ? "● Canlı (MT5 bağlanıyor…)" : this.mt5Neden ? "● Canlı (MT5 yok: yalnızca kripto)" : "● Canlı (MT5 kapalı)"; },
+  mt5Yazisi() { return this.mt5 ? "● Canlı" : this.mt5Baglaniyor ? "● Canlı (MT5 bağlanıyor…)" : this.mt5Neden === "kapali" ? "● Canlı (MT5 kapalı)" : this.mt5Neden ? "● Canlı (MT5 yok: yalnızca kripto)" : "● Canlı (MT5 kapalı)"; },
 
   acikMi(ad) {
     const s = this.bilgi[ad]; if (!s) return true;

@@ -183,7 +183,7 @@ async def yayin_dongusu():
 
 
 async def mt5_dongusu():
-    son, onceki_bagli = {}, None
+    son, onceki_bagli, onceki_neden = {}, None, None
     while True:
         try:
             for kod, bid, ask, t in await m5(kaynak_mt5.tickler):
@@ -204,6 +204,9 @@ async def mt5_dongusu():
                     print("MT5 kod düzeltme hatası:", e, flush=True)
             onceki_bagli = kaynak_mt5.bagli
             yay(kaynak_mesaji())
+        elif kaynak_mt5.neden != onceki_neden:  # bağlı değilken nedeni değişti (ör. "kapatıldı"): pencereler bilsin
+            yay(kaynak_mesaji())
+        onceki_neden = kaynak_mt5.neden
         await asyncio.sleep(0.2)
 
 
@@ -605,6 +608,8 @@ def kaynak_mesaji():
 
 
 def mt5_yok_yazisi():
+    if kaynak_mt5.neden == "kapali":
+        return "Bu sembolün verisi MetaTrader 5'ten gelir. MT5 kapatıldı; Kandil onu kendiliğinden yeniden açmaz. MT5'i açınca ya da Kandil'i yeniden açınca veri gelir."
     if kaynak_mt5.neden == "paket":
         return "Bu sembolün verisi MetaTrader 5'ten gelir, ama MetaTrader5 Python paketi kurulu değil (python -m pip install MetaTrader5). Kripto sembolleri MT5 olmadan çalışır."
     return "Bu sembolün verisi MetaTrader 5'ten gelir. MT5 kurulu değil ya da bir hesapla (ücretsiz demo olabilir) giriş yapılmamış. Kurulum: README › MetaTrader 5. Kripto sembolleri MT5 olmadan çalışır."
@@ -1155,6 +1160,23 @@ def uygulama():
     return app
 
 
+def port_bos_mu(port):
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+    # Kandil zaten açıksa ikinci sunucu hiçbir şeye (MT5 dahil) dokunmadan çıkar. aiohttp portu açılış işlerinden SONRA
+    # bağladığı için bu denetim yapılmazsa ikinci kopya önce MT5'i açıp kapatır, ilk kopyayla çekişir.
+    if not port_bos_mu(PORT):
+        print(f"{PORT} portu kullanımda: Kandil zaten açık olabilir. Bu kopya kapanıyor.", flush=True)
+        sys.exit(0)
     web.run_app(uygulama(), host="127.0.0.1", port=PORT, print=None)
