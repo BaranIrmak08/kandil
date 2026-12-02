@@ -163,12 +163,12 @@ ekle({ ad: "uzatilmis", etiket: "Uzatılmış çizgi", grup: "cizgiler", alt: "�
   ayar: { ...CIZGI }, alanlar: ["cizgi"],
   ciz({ c, a }) { if (c.length < 2) return []; return [L(uzat(c[0], c[1], true, true), cs(a))]; } });
 ekle({ ad: "trendAcisi", etiket: "Trend açısı", grup: "cizgiler", alt: "Çizgiler", ikon: "∠", adim: 2,
-  ayar: { ...CIZGI }, alanlar: ["cizgi"],
+  ayar: { ...CIZGI, ...UZATMA }, alanlar: ["cizgi", "uzat"],
   ciz({ c, a }) {
     if (c.length < 2) return [];
     const aci = Math.atan2(c[0].y - c[1].y, c[1].x - c[0].x), r = Math.min(60, uz(c[0], c[1]) * 0.6);
     const yay = []; const n = 24; for (let i = 0; i <= n; i++) { const t = -aci * i / n; yay.push({ x: c[0].x + r * Math.cos(t), y: c[0].y + r * Math.sin(t) }); }
-    return [L([c[0], c[1]], cs(a)), L([c[0], { x: c[0].x + r + 20, y: c[0].y }], cs(a, { stil: "dashed", kalinlik: 1 }), false), L(yay, cs(a, { kalinlik: 1 }), false),
+    return [L(uzat(c[0], c[1], a.solUzat, a.sagUzat), cs(a)), L([c[0], { x: c[0].x + r + 20, y: c[0].y }], cs(a, { stil: "dashed", kalinlik: 1 }), false), L(yay, cs(a, { kalinlik: 1 }), false),
       T(c[0].x + r + 6, c[0].y + (aci > 0 ? -6 : 14), trMetin((aci * 180 / Math.PI).toFixed(2)) + "°", { renk: a.renk })];
   } });
 ekle({ ad: "yatay", etiket: "Yatay çizgi", grup: "cizgiler", alt: "Çizgiler", ikon: "─", adim: 1, kisayol: "Alt+H",
@@ -489,8 +489,8 @@ for (const [ad, etiketY, harfler, ikon] of [
 function pozisyon(uzun) {
   return {
     ad: uzun ? "uzunPozisyon" : "kisaPozisyon", etiket: uzun ? "Uzun pozisyon" : "Kısa pozisyon", grup: "tahmin", alt: "Tahmin ve ölçüm", ikon: uzun ? "⬆▭" : "⬇▭", adim: 1,
-    ayar: { hesap: 1000, risk: 1, riskTip: "yuzde", hedefRenk: "rgba(8,153,129,0.25)", zararRenk: "rgba(242,54,69,0.25)", cizgiRenk: "#787b86", yaziBoyut: 12, ondalikMiktar: 4, etiketler: true },
-    alanlar: ["pozisyon"],
+    ayar: { hesap: 1000, risk: 1, riskTip: "yuzde", hedefRenk: "rgba(8,153,129,0.25)", zararRenk: "rgba(242,54,69,0.25)", cizgiRenk: "#787b86", yaziBoyut: 12, ondalikMiktar: 4, etiketler: true, ...UZATMA },
+    alanlar: ["pozisyon", "uzat"],
     // Tek tıkla oluşur; hedef ve zarar durdur noktaları otomatik eklenir
     tamamla(k, pts) {
       const r = k.getVisibleRange(), liste = k.getDataList();
@@ -500,11 +500,14 @@ function pozisyon(uzun) {
       const t1 = pts[0].timestamp + adim * 25;
       return [pts[0], { timestamp: t1, value: g + yon * aralik * 0.12 }, { timestamp: t1, value: g - yon * aralik * 0.06 }];
     },
+    // Sağ kenar ortası: yalnızca genişlik (hedef ve zarar durdur fiyatı değişmez)
+    tutamaclar({ c, a }) { if (c.length < 3 || a.sagUzat) return []; return [{ x: c[1].x, y: c[0].y, xi: [1, 2], yi: [] }]; },
     hareket({ points, performPointIndex }) { if (points.length >= 3) { if (performPointIndex === 2) points[1].timestamp = points[2].timestamp; else points[2].timestamp = points[1].timestamp; } },
-    ciz({ c, a, k, o }) {
+    ciz({ c, a, k, o, b }) {
       if (c.length < 3) return [];
       const [g, h, z] = c, [pg, ph, pz] = o.points.map(p => p.value);
-      const x0 = Math.min(g.x, h.x), x1 = Math.max(g.x, h.x);
+      let x0 = Math.min(g.x, h.x), x1 = Math.max(g.x, h.x);
+      if (a.solUzat) x0 = Math.min(x0, 0); if (a.sagUzat) x1 = Math.max(x1, b.width); // grafiğin kenarına kadar
       const kar = ph - pg, zarar = pz - pg, oran = zarar ? Math.abs(kar / zarar) : 0;
       const riskTutar = a.riskTip === "yuzde" ? a.hesap * a.risk / 100 : a.risk;
       const miktar = Math.abs(zarar) ? riskTutar / Math.abs(zarar) : 0;
@@ -521,7 +524,7 @@ function pozisyon(uzun) {
         if (xs > x0) s.push(P([{ x: x0, y: g.y }, { x: xs, y: g.y }, { x: xs, y }, { x: x0, y }], (son.close - pg) * (uzun ? 1 : -1) >= 0 ? "rgba(8,153,129,0.25)" : "rgba(242,54,69,0.25)", null, false));
       }
       if (a.etiketler) {
-        const ort = (x0 + x1) / 2;
+        const ort = (Math.max(x0, 0) + Math.min(x1, b.width)) / 2; // uzatılınca etiketler görünen bölümün ortasında
         const yukari = h.y < z.y;
         s.push(T(ort, h.y + (yukari ? -4 : 4), `Hedef: ${fmt(k, ph)} (${yuz(Math.abs(kar))}%) ${fmt(k, Math.abs(kar))}, Tutar: ${trMetin((miktar * Math.abs(kar)).toFixed(2))}`, { renk: "#fff", bg: "#089981", pad: 4, padY: 2, align: "center", baseline: yukari ? "bottom" : "top", boyut: a.yaziBoyut }));
         s.push(T(ort, z.y + (yukari ? 4 : -4), `Zarar durdur: ${fmt(k, pz)} (${yuz(Math.abs(zarar))}%) ${fmt(k, Math.abs(zarar))}, Tutar: ${trMetin(riskTutar.toFixed(2))}`, { renk: "#fff", bg: "#f23645", pad: 4, padY: 2, align: "center", baseline: yukari ? "top" : "bottom", boyut: a.yaziBoyut }));
@@ -629,6 +632,17 @@ ekle({ ad: "dikdortgen", etiket: "Dikdörtgen", grup: "sekil", alt: "Şekiller",
     const s = [P([{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }], a.dolgu ? a.dolguRenk : SAYDAM, cs(a))];
     if (a.ortaCizgi) s.push(L([{ x: x0, y: (y0 + y1) / 2 }, { x: x1, y: (y0 + y1) / 2 }], cs(a, { stil: "dashed", kalinlik: 1 }), false));
     return s.concat(sekilYazi(a, (x0 + x1) / 2, (y0 + y1) / 2));
+  },
+  // Diğer iki köşe ve dört kenarın ortası (TradingView gibi): kenar tutamacı yalnızca o kenarı oynatır
+  tutamaclar({ c, a }) {
+    if (c.length < 2) return [];
+    const sag = c[1].x >= c[0].x ? 1 : 0, sol = 1 - sag, ust = c[1].y <= c[0].y ? 1 : 0, alt = 1 - ust;
+    const xm = (c[0].x + c[1].x) / 2, ym = (c[0].y + c[1].y) / 2, t = [];
+    if (!a.sagUzat) t.push({ x: c[sag].x, y: ym, xi: [sag], yi: [] });
+    if (!a.solUzat) t.push({ x: c[sol].x, y: ym, xi: [sol], yi: [] });
+    t.push({ x: xm, y: c[ust].y, xi: [], yi: [ust] }, { x: xm, y: c[alt].y, xi: [], yi: [alt] });
+    t.push({ x: c[1].x, y: c[0].y, xi: [1], yi: [0] }, { x: c[0].x, y: c[1].y, xi: [0], yi: [1] });
+    return t;
   } });
 ekle({ ad: "donukDikdortgen", etiket: "Döndürülmüş dikdörtgen", grup: "sekil", alt: "Şekiller", ikon: "◇", adim: 3, ayar: { ...SEKIL }, alanlar: ["cizgi", "dolgu", "yazi"],
   ciz({ c, a }) {
@@ -732,6 +746,26 @@ export const DUZLESTIR = {
 export const DUZ = { uygula: null, surukle: null };
 export const SECIM = new Set(); // Ctrl+sürükle ile çoklu seçilen çizimlerin kimlikleri (tutamaçları gösterilir) // CizimYoneticisi doldurur (hangi grafikte çizildiğini o bilir)
 
+// Ek tutamaçlar (kenar ortaları vb.): KLineChart yalnızca noktalarda tutamaç çizer. Çizim üstündeyken ya da seçiliyken
+// varsayılan tutamaç görünümüyle çizilir; anahtar hangi noktanın zamanını (xi) ve fiyatını (yi) oynattığını taşır,
+// sürüklemeyi cizim.js (onPressedMoving) uygular.
+export const TUTAMAC = "tutamac|";
+export function tutamacCoz(key) {
+  if (typeof key !== "string" || !key.startsWith(TUTAMAC)) return null;
+  const [, x, y] = key.split("|"), l = v => (v ? v.split(",").map(Number) : []);
+  return { xi: l(x), yi: l(y) };
+}
+function tutamacSekilleri(t, { chart, overlay: o, coordinates: c, bounding: b }, a) {
+  const st = chart.getChartStore?.(); if (!st) return [];
+  const uzerinde = i => i?.overlay?.id === o.id && i.figureType !== "none";
+  if (!uzerinde(st.getHoverOverlayInfo()) && !uzerinde(st.getClickOverlayInfo())) return [];
+  const n = { ...(chart.getStyles?.().overlay?.point || {}), ...(o.styles?.point || {}) };
+  return (t.tutamaclar({ c, a, b }) || []).map(h => ({
+    ...C(h.x, h.y, n.radius ?? 5, n.color || "#1677ff", { color: n.borderColor || "rgba(22,119,255,0.35)", size: n.borderSize ?? 1 }),
+    key: `${TUTAMAC}${h.xi.join(",")}|${h.yi.join(",")}`,
+  }));
+}
+
 // KLineChart'a kaydet
 export function araclariKaydet() {
   for (const t of ARACLAR) {
@@ -747,6 +781,7 @@ export function araclariKaydet() {
         let sekiller;
         try { sekiller = t.ciz({ c: params.coordinates, b: params.bounding, a, k: params.chart, o }) || []; }
         catch (e) { console.warn(t.ad, e); return []; }
+        if (t.tutamaclar && o.currentStep === -1) sekiller = [...sekiller, ...tutamacSekilleri(t, params, a)];
         if (SECIM.size && SECIM.has(o.extendData?.kimlik)) {
           const c = params.coordinates, uclar = t.surekli && c.length > 2 ? [c[0], c[c.length - 1]] : c;
           sekiller = [...sekiller, ...uclar.map(p => C(p.x, p.y, 4.5, "#ffffff", { color: "#2962ff", size: 1.5 }, false))];

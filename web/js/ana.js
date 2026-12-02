@@ -516,7 +516,7 @@ const uyg = {
       ["Harf yaz", "Sembol ara"], ["Rakam yaz", "Zaman dilimi (5 → 5 dakika, 4s → 4 saat, 1G, 1H, 1A, 15sn)"], [",", "Sembol ara"], ["/", "Gösterge ekle"],
       ["Alt + T", "Trend çizgisi"], ["Alt + H", "Yatay çizgi"], ["Alt + J", "Yatay ışın"], ["Alt + V", "Dikey çizgi"], ["Alt + C", "Çapraz çizgi"], ["Alt + F", "Fib düzeltmesi"], ["Alt + Shift + R", "Dikdörtgen"],
       ["Alt + A", "Alarm ekle"], ["Alt + Enter", "Grafikteki sembole bayrak koy / kaldır"], ["Alt + R", "Grafiği sıfırla"], ["Ctrl + Z / Ctrl + Y", "Geri al / Yinele"], ["Ctrl + C / Ctrl + V", "Çizimi kopyala / yapıştır"],
-      ["Ctrl (basılı tut)", "Çizerken ve sürüklerken mıknatıs (mıknatıs açıksa geçici kapatır)"], ["Sağ tık", "Grafik menüsü: tıklanan fiyattan alarm, yatay çizgi, ayarlar"], ["Delete", "Seçili çizimi sil"], ["Esc", "Çizimi iptal et / seçimi kaldır"], ["Enter / çift tık", "Çoklu çizgiyi bitir"], ["Shift + → / Shift + ↓", "Tekrar oynatmada ileri / oynat-duraklat"], ["?", "Bu pencere"],
+      ["Ctrl (basılı tut)", "Çizerken ve sürüklerken mıknatıs (mıknatıs açıksa geçici kapatır)"], ["Shift (basılı tut)", "Çizerken düz çizgi; çizimi tutup sürüklerken yalnızca sağa-sola gider"], ["Sağ tık", "Grafik menüsü: tıklanan fiyattan alarm, yatay çizgi, ayarlar"], ["Delete", "Seçili çizimi sil"], ["Esc", "Çizimi iptal et / seçimi kaldır"], ["Enter / çift tık", "Çoklu çizgiyi bitir"], ["Shift + → / Shift + ↓", "Tekrar oynatmada ileri / oynat-duraklat"], ["?", "Bu pencere"],
     ];
     import("./pencere.js").then(({ pencere }) => pencere({ baslik: "Klavye kısayolları", genislik: 560, icerik: k => {
       k.innerHTML = `<table class="p-tablo">${liste.map(([t, a]) => `<tr><td style="color:var(--soluk);width:190px">${t}</td><td>${a}</td></tr>`).join("")}</table>`;

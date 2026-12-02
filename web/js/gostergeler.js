@@ -32,7 +32,8 @@ export class GostergeYoneticisi {
 
   kur(h, liste) {
     h._gost = [];
-    const ilk = liste && liste.length ? liste : [{ ad: "hacim" }];
+    // Hacim yalnızca hiç kayıt yokken (ilk kurulum) gelir; kullanıcı kaldırdıysa boş liste kayıtlıdır, geri eklenmez
+    const ilk = Array.isArray(liste) ? liste : [{ ad: "hacim" }];
     for (const g of ilk) if (TANIMLAR[g.ad]) this.ekle(h, g.ad, g, false);
   }
   liste(h) { return h?._gost || []; }

@@ -1,6 +1,6 @@
 // Çizim yöneticisi: sol araç çubuğu, çizim oluşturma, seçim çubuğu, ayar penceresi, şablonlar,
 // geri al/yinele, sembol başına kayıt, grafikler arası eşitleme, nesne ağacı, kısayollar.
-import { ARACLAR, ARAC, GRUPLAR, araclariKaydet, DUZLESTIR, DUZ, SECIM } from "./cizim_araclari.js";
+import { ARACLAR, ARAC, GRUPLAR, araclariKaydet, DUZLESTIR, DUZ, SECIM, tutamacCoz } from "./cizim_araclari.js";
 import { kayit, menuAc, menuKapat, TF, disariKapat } from "./yardim.js";
 import { pencere, baslik, satir, onayKutusu, secim, sayiGir, yaziGir, renkSec, kalinlikSec, stilSec, dugme, sor, bildirim } from "./pencere.js";
 
@@ -167,6 +167,26 @@ export class CizimYoneticisi {
     const h = this.cizilen?.h || this.u.aktif; if (!h || !points[komsu]) return;
     this.duzNokta(h.k, points[komsu], points[i]);
   }
+  // Bitmiş çizimin tamamını sürüklerken Shift: yalnızca sağa-sola gider, fiyatı değişmez.
+  // KLineChart noktaları önce kaydırır (eventPressedOtherMove), sonra bunu çağırır; fiyatları sürükleme başındakine geri koy.
+  // Tek nokta sürüklemesi (figureType "point") surukleDuzlestir'de.
+  // Ek tutamaç (kenar ortası vb.) sürükleniyorsa: KLineChart bütün noktaları kaydırdı; yalnızca tutamacın
+  // oynattığı noktaların zamanını (xi) / fiyatını (yi) al, gerisini sürükleme başındaki hâline döndür.
+  yatayTasi(e) {
+    const o = e.overlay, bas = o._prevPressedPoints, tut = o._tutamac;
+    if (tut && bas?.length) {
+      o.points = bas.map((p, i) => {
+        const yeni = { ...p }, kayan = o.points[i];
+        if (kayan && tut.xi.includes(i)) { yeni.timestamp = kayan.timestamp; if (kayan.dataIndex != null) yeni.dataIndex = kayan.dataIndex; }
+        if (kayan && tut.yi.includes(i)) yeni.value = kayan.value;
+        return yeni;
+      });
+      return;
+    }
+    if (!this.shift) return;
+    if (e.chart?.getChartStore?.()?.getPressedOverlayInfo?.()?.figureType === "point" || !bas?.length) return;
+    o.points.forEach((p, i) => { if (Number.isFinite(bas[i]?.value)) p.value = bas[i].value; });
+  }
   // b noktasını a'ya göre ekranda en yakın 0° / 45° / 90° yönüne oturt (b yerinde değiştirilir)
   duzNokta(k, a, b) {
     if (!a || !b) return;
@@ -324,7 +344,9 @@ export class CizimYoneticisi {
       onDrawEnd: e => { setTimeout(() => this.cizimBitti(h, e.overlay), 0); },
       onSelected: e => { if (this.coklu) this.cokluBirak(); this.secili = { h, id: e.overlay.id }; this.seciliCubuk(); },
       onDeselected: e => { if (this.secili?.id === e.overlay.id) { this.secili = null; this.seciliCubuk(); } },
-      onPressedMoveEnd: () => { this.kaydet(h); this.seciliCubuk(); },
+      onPressedMoveStart: e => { e.overlay._tutamac = tutamacCoz(e.figure?.key); },
+      onPressedMoving: e => this.yatayTasi(e),
+      onPressedMoveEnd: e => { if (e?.overlay) e.overlay._tutamac = null; this.kaydet(h); this.seciliCubuk(); },
       onDoubleClick: e => { if (e.overlay.currentStep === -1 || e.overlay.points.length >= (t.adim || 1)) this.ayarPenceresi(h, e.overlay.id); },
       onClick: e => { if (this.imlec === "silgi") { h.k.removeOverlay({ id: e.overlay.id }); this.kaydet(h); } },
       onRightClick: e => {
@@ -416,6 +438,12 @@ export class CizimYoneticisi {
     if (degisen.gorunurluk) this.gorunurlukUygula(h, id);
     if (kaydet) this.kaydet(h);
   }
+  // Sağa uzat aç/kapa (üst çubuk ve sağ tık menüsünden tek tıkla)
+  sagUzat(h, id) {
+    const o = this.bul(h, id); if (!o) return;
+    this.ayarDegistir(h, id, { sagUzat: !o.extendData.ayar.sagUzat });
+    if (this.secili?.id === id) this.seciliCubuk();
+  }
   gorunurlukUygula(h, id) {
     const o = this.bul(h, id); if (!o) return;
     const g = o.extendData.ayar.gorunurluk?.[tfGrubu(h.tf)] ?? true;
@@ -452,6 +480,7 @@ export class CizimYoneticisi {
     else if (a.yaziRenk !== undefined) ekle(renkSec(a.yaziRenk, v => this.ayarDegistir(h, id, { yaziRenk: v })));
     if (a.kalinlik !== undefined && a.kalinlik <= 4) ekle(kalinlikSec(a.kalinlik, this.secBirak(v => this.ayarDegistir(h, id, { kalinlik: v }))));
     if (a.stil !== undefined) ekle(stilSec(a.stil, this.secBirak(v => this.ayarDegistir(h, id, { stil: v }))));
+    if (uzatilabilir(o)) kucukDugme("⇥", a.sagUzat ? "Sağa uzatmayı kapat" : "Sağa uzat (grafiğin sağ kenarına kadar)", () => this.sagUzat(h, id)).classList.toggle("secili", !!a.sagUzat);
     kucukDugme("⚙", "Ayarlar", () => this.ayarPenceresi(h, id));
     if (["yatay", "yatayIsin", "trend", "isin", "uzatilmis", "paralelKanal", "dikdortgen"].includes(o.extendData.ad)) kucukDugme("⏰", "Bu çizime alarm ekle", () => this.u.alarmlar.cizimAlarmi(h, o));
     if (["uzunPozisyon", "kisaPozisyon"].includes(o.extendData.ad)) kucukDugme("💼", "Sanal emre çevir (giriş, kâr al, zarar kes ve risk bu araçtan)", () => this.u.sanal?.pozisyonAracindan(h, this.bul(h, id)));
@@ -476,6 +505,7 @@ export class CizimYoneticisi {
     oge(o.extendData.gizli ? "👁 Göster" : "🚫 Gizle", () => this.gizle(h, id));
     oge("⬆ Öne getir", () => this.sira(h, id, 1));
     oge("⬇ Arkaya gönder", () => this.sira(h, id, -1));
+    if (uzatilabilir(o)) this.menuOgesi(m, "⇥ Sağa uzat", () => this.sagUzat(h, id), !!o.extendData.ayar.sagUzat);
     if (["yatay", "yatayIsin", "trend", "isin", "uzatilmis", "paralelKanal", "dikdortgen"].includes(o.extendData.ad)) oge("⏰ Alarm ekle…", () => this.u.alarmlar.cizimAlarmi(h, o));
     const ay = document.createElement("div"); ay.className = "ayrac-yatay"; m.appendChild(ay);
     oge("🗑 Kaldır", () => this.sil(h, id), "Del");
@@ -603,6 +633,8 @@ export class CizimYoneticisi {
 }
 
 // ---------- Ayar penceresindeki alanlar ----------
+// Aracın ayarlarında sağa uzatma var mı (eski kayıtlarda alan olmayabilir, aracın varsayılanına bak)
+const uzatilabilir = o => "sagUzat" in (ARAC[o.extendData.ad]?.ayar || {});
 const ONAY_ETIKET = { ortaNokta: "Orta noktayı göster", fiyatEtiketleri: "Fiyat etiketleri", istatistik: "İstatistikleri göster", fiyatEtiketi: "Fiyat ölçeğinde etiket", ortaCizgi: "Orta çizgi", izgara: "Izgara", acilar: "Açılar", oranlar: "Oranları göster", kapali: "Kapalı şekil", sagUzat: "Sağa uzat" };
 export function alanlariCiz(k, alanlar, a, d, yenidenCiz) {
   const v = (x) => a[x];
