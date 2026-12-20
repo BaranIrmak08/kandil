@@ -283,7 +283,7 @@ export class SanalIslem {
         else if (islem === "kismi") {
           const adim = p.spec.adim || p.spec.min || 0.01, yarim = Math.max(p.spec.min || adim, Math.floor(p.miktar / 2 / adim + 1e-9) * adim);  // adıma yuvarlı öneri (P22)
           const m = await sor(`Kapatılacak miktar (${p.spec.kaynak === "mt5" ? "lot" : p.spec.birim}, en fazla ${+p.miktar.toFixed(8)})`, String(+Math.min(yarim, p.miktar).toFixed(8)));
-          if (m) { const x = yerelSayi(m); if (x == null) { bildirim("⚠ Miktar anlaşılmadı: " + kacis(m), 4000); return; } await this.api("/pozisyon", "POST", { id, miktar: x }); }
+          if (m) { const x = yerelSayi(m, { tekNoktaOndalik: true }); if (x == null) { bildirim("⚠ Miktar anlaşılmadı: " + kacis(m), 4000); return; } await this.api("/pozisyon", "POST", { id, miktar: x }); }
         } else this.slTpPenceresi(p, false);
       } else {
         const e = d.emirler.find(x => x.id === id); if (!e) return;
@@ -845,7 +845,8 @@ export class SanalIslem {
         // Geçersiz yazı ("1,08,20") kutuda boş görünüp SL'yi sessizce siliyordu (P19)
         const bozuk = Object.entries(kutular).find(([, el]) => el.validity?.badInput);
         if (bozuk) { bildirim("⚠ Sayı anlaşılmadı: kutudaki değeri düzelt", 4000); bozuk[1].focus(); return false; }
-        const oku = ad => yerelSayi(kutular[ad]?.value);
+        // Sayı kutusunun değeri her zaman noktalı ondalıktır: yerelSayi "157.255"i binlik sanıp 157255 okuyordu (Y2)
+        const oku = ad => { const el = kutular[ad]; if (!el || el.value.trim() === "") return null; const x = el.valueAsNumber; return Number.isFinite(x) ? x : null; };
         const degisti = ad => kutular[ad] && kutular[ad].value !== ilk[ad];
         // Yalnızca kullanıcının değiştirdiği alanlar gider: pencere açıkken dolan kademe ya da takibin taşıdığı zarar kes
         // eski hâliyle geri yazılıp ikinci kez kapanmasın (P20)

@@ -44,13 +44,15 @@ export function duzMetin(html) {
 
 // Kullanıcının yazdığı sayı: "10.000,50", "10000,5", "1,234.5", "0.5". Uygulama Türkçe biçimle gösteriyor (10.000,00);
 // yalnızca ilk virgülü noktaya çevirmek "10.000"ı 10 yapıyordu (K6). Çözülemezse null.
-export function yerelSayi(yazi) {
+// tekNoktaOndalik: tek noktalı "1.250" ondalıktır (miktar ve fiyat kutuları); verilmezse "10.000" binlik sayılır (bakiye).
+// <input type="number"> kutusunun değerini buradan geçirme: tarayıcı onu her zaman noktalı ondalık verir (Y2).
+export function yerelSayi(yazi, { tekNoktaOndalik = false } = {}) {
   let s = String(yazi ?? "").trim().replace(/[\s\u00a0']/g, "");
   if (!s) return null;
   const v = s.lastIndexOf(","), n = s.lastIndexOf(".");
   if (v >= 0 && n >= 0) s = v > n ? s.replace(/\./g, "").replace(",", ".") : s.replace(/,/g, "");  // son gelen ondalıktır
   else if (v >= 0) s = (s.match(/,/g).length > 1 ? s.replace(/,/g, "") : s.replace(",", "."));
-  else if (n >= 0 && (s.match(/\./g).length > 1 || /^-?[1-9]\d{0,2}\.\d{3}$/.test(s))) s = s.replace(/\./g, "");  // "10.000" binlik
+  else if (n >= 0 && (s.match(/\./g).length > 1 || (!tekNoktaOndalik && /^-?[1-9]\d{0,2}\.\d{3}$/.test(s)))) s = s.replace(/\./g, "");  // "10.000" binlik
   if (!/^-?\d*\.?\d+$/.test(s)) return null;
   const x = +s;
   return Number.isFinite(x) ? x : null;

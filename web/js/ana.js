@@ -39,12 +39,16 @@ const uyg = {
 
   async basla() {
     await kayit.yukle();
-    // Bozuk ayar dosyası kenara alındıysa kullanıcı bilsin (L6)
-    for (const u of kayit.veri._uyarilar || []) bildirim("⚠ " + kacis(u), 15000);
+    // Bozuk ayar dosyası kenara alındıysa kullanıcı bilsin (L6). Yedek yoksa ayarlar sıfırlandığı için kullanım koşulları
+    // da yeniden açılır: uyarı onun arkasında kaybolmasın, kabulden sonra gösterilir (O1)
+    const dosyaUyarilari = kayit.veri._uyarilar || [];
     delete kayit.veri._uyarilar;
     tekPencere();
     // İlk açılışta kullanım koşulları (kabul edilene kadar programın önünde durur); ardından yeni sürüm var mı
-    sozlesmeDenetle().then(() => setTimeout(() => guncellemeDenetle(), 2000));
+    sozlesmeDenetle().then(() => {
+      for (const u of dosyaUyarilari) bildirim("⚠ " + kacis(u), 20000);
+      setTimeout(() => guncellemeDenetle(), 2000);
+    });
     ayarlar.yukle();
     const ilk = await veri.semboller(), { semboller: liste, mt5, mt5Neden } = ilk;
     this.listeBilgiAl(ilk);

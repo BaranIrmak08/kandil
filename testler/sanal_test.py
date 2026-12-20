@@ -1372,6 +1372,107 @@ def test_d_k22_k20_cfd_kisayolu_ve_fonlama_araligi():
     q.t = SALI + 4 * 3600000 + 60000; m2.zaman_gecti()
     kontrol("K20: 4 saatlik sözleşmede 04:00 fonlaması alınır", yakin(m2.pozisyonlar[v["id"]]["swap"], -0.5), m2.pozisyonlar[v["id"]]["swap"])
 
+# ---------- 20 Ara 2026 düzeltmelerinin incelemesi (inceleme-2026-12-20.md): Y1, O2–O5 ----------
+def test_e_y1_bayat_pozisyonla_stop_out_cokmez():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", baslangic=5000, maliyet=SIFIR)
+    p.ayarla("EURUSD", 1.10000, 1.10000); p.ayarla("BTCUSDT", 50000.0, 50000.0)
+    eu, _ = m.emir_ver(h["id"], "EURUSD", EURUSD, "al", "piyasa", 1.0)
+    bt, _ = m.emir_ver(h["id"], "BTCUSDT", BTC_SPOT, "al", "piyasa", 0.05)
+    p.ayarla("EURUSD", 1.07500, 1.07500); m.fiyat_geldi("EURUSD")   # cuma: −2500
+    p.f.pop("EURUSD")                                                 # hafta sonu: bayat
+    p.ayarla("BTCUSDT", 10000.0, 10000.0)                             # −2000: seviye stop out'un altında
+    try:
+        ol = m.fiyat_geldi("BTCUSDT") + m.zaman_gecti(); hata = None
+    except Exception as e:
+        ol, hata = [], e
+    kontrol("Y1: bayat pozisyon en çok zarardayken stop out çökmez", hata is None, repr(hata))
+    kontrol("Y1: stop out fiyatı olan pozisyonu kapatır (BTC)", bt["id"] not in m.pozisyonlar, [o.get("mesaj") for o in ol])
+    kontrol("Y1: bayat pozisyon kapatılmaz", eu["id"] in m.pozisyonlar)
+
+
+def test_e_y1_yalniz_bayat_pozisyon_uyari():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", baslangic=1200, maliyet=SIFIR)
+    p.ayarla("EURUSD", 1.10000, 1.10000)
+    eu, _ = m.emir_ver(h["id"], "EURUSD", EURUSD, "al", "piyasa", 1.0)
+    p.ayarla("EURUSD", 1.09400, 1.09400); m.fiyat_geldi("EURUSD")   # −600: seviye ~%55
+    p.f.pop("EURUSD"); m.hesaplar[h["id"]]["stopOut"] = 80.0          # bayat ve stop out'un altında
+    try:
+        ol = m.zaman_gecti(); hata = None
+    except Exception as e:
+        ol, hata = [], e
+    kontrol("Y1: kapatılacak canlı pozisyon yoksa çökmez", hata is None, repr(hata))
+    kontrol("Y1: bunun yerine uyarı verir, pozisyon açık kalır", eu["id"] in m.pozisyonlar and any(o["tip"] == "marjinCagrisi" for o in ol), ol)
+
+
+def test_e_o3_kur_eksikken_kademe_kaybolmaz():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", para="USD", maliyet=SIFIR)
+    p.ayarla("EURGBP", 0.85000, 0.85000)
+    p.kurlar[("GBP", "USD")] = 1.27; p.kurlar[("EUR", "USD")] = 1.08
+    poz, _ = m.emir_ver(h["id"], "EURGBP", EURGBP, "al", "piyasa", 0.10, tplar=[{"fiyat": 0.85100, "oran": 50}, {"fiyat": 0.85200, "oran": 50}])
+    p.kurlar.clear()
+    p.ayarla("EURGBP", 0.85150, 0.85150); m.fiyat_geldi("EURGBP")
+    kontrol("O3: kur yokken kademe listeden düşmez", len(m.pozisyonlar[poz["id"]]["tplar"]) == 2, m.pozisyonlar[poz["id"]]["tplar"])
+    p.kurlar[("GBP", "USD")] = 1.27; p.kurlar[("EUR", "USD")] = 1.08
+    m.fiyat_geldi("EURGBP")
+    pp = m.pozisyonlar.get(poz["id"]) or {}
+    kontrol("O3: kur gelince 1. kademe kapanır (0,05 kalır)", yakin(pp.get("miktar"), 0.05) and len(pp.get("tplar", [])) == 1, pp.get("miktar"))
+    kontrol("O3: günlükte tp1", [i["neden"] for i in m.gecmis(h["id"])] == ["tp1"])
+
+
+def test_e_o5_ilk_mumun_dibi_kapatmaz():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", maliyet=SIFIR)
+    t0 = (p.t // DK + 1) * DK
+    p.t = t0 + 30000
+    p.ayarla("EURUSD", 1.10000, 1.10000)
+    poz, _ = m.emir_ver(h["id"], "EURUSD", EURUSD, "al", "piyasa", 0.1, sl=1.09000)
+    # Düşen mum: yol O→H→L→C, dip 40. saniyeye konuyor; pozisyon 30. saniyede açıldı, dip ne zaman oldu bilinmez
+    m.telafi({"EURUSD": [mum(t0, 1.1010, 1.1010, 1.0800, 1.1000, 0.0)]})
+    kontrol("O5: açıldığı dakikanın dibi pozisyonu kapatmaz", poz["id"] in m.pozisyonlar, [(i["neden"], i["cikis"]) for i in m.gecmis(h["id"])])
+    m.telafi({"EURUSD": [mum(t0 + DK, 1.1000, 1.1000, 1.0850, 1.0900, 0.0)]})
+    kontrol("O5: sonraki dakikanın dibi yine kapatır", poz["id"] not in m.pozisyonlar)
+
+
+def test_e_o4_telafi_sirasindaki_tikler():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", maliyet=SIFIR)
+    p.ayarla("EURUSD", 1.10000, 1.10000)
+    poz, _ = m.emir_ver(h["id"], "EURUSD", EURUSD, "al", "piyasa", 0.1, sl=1.09000)
+    t = p.t
+    m.telafi_bekliyor = True
+    kontrol("O4: telafi beklerken canlı fiyat işlenmez", not m.fiyat_geldi("EURUSD"))
+    ol = m.tikleri_oynat([(t + 5000, "EURUSD", 1.0950, 1.0950), (t + 9000, "EURUSD", 1.0890, 1.0890), (t + 12000, "EURUSD", 1.1000, 1.1000)])
+    m.telafi_bekliyor = False
+    isl = m.gecmis(h["id"])
+    kontrol("O4: telafi sürerken değip dönen zarar kes, kuyruktaki tiklerden kapanır", poz["id"] not in m.pozisyonlar and len(isl) == 1, ol)
+    if isl:
+        kontrol("O4: kapanış anı tikin geliş anı, çevrimdışı değil", isl[0]["kapanis"] == t + 9000 and not isl[0].get("cevrimdisi"), isl[0])
+    e, _ = m.emir_ver(h["id"], "EURUSD", EURUSD, "al", "limit", 0.1, fiyat=1.09000)
+    m.tikleri_oynat([(e["zaman"] - 1000, "EURUSD", 1.0850, 1.0850)])
+    kontrol("O4: emirden önce gelen tik emri doldurmaz", e["id"] in m.emirler)
+
+
+def test_e_o2_uykuda_suresi_dolan_emir_telafide_dolar():
+    p = SwapPiyasa(); m = Motor(":memory:", p)
+    h = m.hesap_olustur(ad="A", maliyet=SIFIR)
+    t0 = SALI + 1 * 3600000; p.t = t0
+    p.ayarla("EURUSD", 1.10000, 1.10000)
+    e, _ = m.emir_ver(h["id"], "EURUSD", EURUSD, "al", "limit", 0.1, fiyat=1.09500, sure="tarih", bitis=t0 + 3 * 3600000)
+    p.t = t0 + 7 * 3600000
+    m.telafi_bekleyen.add("EURUSD")   # uyku algılandı, sembol telafi bekliyor
+    m.zaman_gecti()
+    kontrol("O2: telafi bekleyen sembolün emri canlı saatle iptal edilmez", e["id"] in m.emirler)
+    mumlar = {"EURUSD": [mum(t0 + i * DK, 1.1, 1.1, 1.1, 1.1) for i in range(1, 60)] + [mum(t0 + 60 * DK, 1.1, 1.1, 1.0940, 1.0960)]}
+    m.telafi(mumlar, bas=t0)
+    m.telafi_bekleyen.discard("EURUSD")
+    kontrol("O2: emir 02:00'de, süresi dolmadan dolar", any(x["hesap"] == h["id"] for x in m.pozisyonlar.values()))
+    m.zaman_gecti()
+    kontrol("O2: telafiden sonra süre denetimi yine çalışır", not any(x["hesap"] == h["id"] for x in m.emirler.values()))
+
+
 def test_emir_gonderme_yok():
     """Sunucu kodunda emir gönderen hiçbir MT5 ya da Binance çağrısı olmamalı."""
     yasak = [r"order_send", r"\border_check\b", r"/api/v3/order", r"/fapi/v1/order", r"/sapi/", r"positions_close"]

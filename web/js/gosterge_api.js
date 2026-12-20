@@ -112,7 +112,9 @@ async function disGetir(ad, tf, n, sinir) {
 // tarafta kalarak (1M sabit 30 gün sayılınca Şubat'ta sınır 3 Mart oluyor, Mart mumu içeri giriyordu, P3-ek)
 export function tekrarSiniri(h, t) {
   const sonraki = h.tekrar?.tam?.find(x => x.timestamp > t);
-  if (sonraki) return sonraki.timestamp;
+  // Sonraki çubuğun açılışı hafta sonu ve seans arasında çok geçtir (cuma 21:00 çubuğunun sınırı pazar 21:00 oluyordu):
+  // takvim bitişiyle karşılaştırılır, erken olan alınır (Y3)
+  if (sonraki) return Math.min(sonraki.timestamp, cubukBitis(t, h.tf, null));
   const tf = h.tf, b = tf.slice(-1);
   return b === "M" ? cubukBitis(t, tf, null) - 6 * SAAT : b === "w" ? cubukBitis(t, tf, null) - 2 * SAAT : t + (TF[tf]?.ms || 6e4);
 }
@@ -133,7 +135,10 @@ async function disVeri(ad, tf, m, h) {
     const t = m.time[i];
     if (i < m.n - 1) {
       // Geçmiş çubuk: kapanışı bu çubuğun kapanışından sonra olmayan en son dış çubuk
-      while (j + 1 < liste.length && disKapanis(liste, j + 1, tf) <= m.time[i + 1]) j++;  // bu çubuğun kapanışı = sonrakinin açılışı
+      // Bu çubuğun kapanışı: sonrakinin açılışı ile takvim bitişinin erkeni. Yalnızca sonrakinin açılışı alınınca hafta sonu
+      // ve seans arasında cuma çubuğu pazara kadar kapanan dış mumları alıyordu (47 saat ileri, Y3)
+      const kapanis = Math.min(m.time[i + 1], cubukBitis(t, h.tf, null));
+      while (j + 1 < liste.length && disKapanis(liste, j + 1, tf) <= kapanis) j++;
     } else {
       // Son çubuk: o anda açık olan dış çubuk (canlıda oluşmakta olan, tekrar oynatmada yeniden kurulan). Küçük dilimde
       // grafik çubuğu içinde açılan en son dış çubuk (1s grafikte 15d: 10:00 değil 10:45) (R5). Tekrarda liste zaten sınırda kesik.

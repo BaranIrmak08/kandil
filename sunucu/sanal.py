@@ -161,10 +161,13 @@ class Motor:
         self.pozisyonlar = {r[0]: json.loads(r[1]) for r in self.db.execute("SELECT id, veri FROM pozisyon")}
         self._izlenen = None
         self._mc = set()  # marjin çağrısı uyarısı verilmiş hesaplar (seviye düzelince silinir)
+        self._so_bekliyor = set()  # stop out seviyesinde ama kapatılacak canlı fiyatlı pozisyonu olmayan hesaplar (uyarıldı)
         # Çevrimdışı telafi: geçici fiyat ve zaman; telafi bitene kadar canlı fiyat işlenmez
         self._gecici, self._gecici_zaman, self._telafi = {}, None, False
         self._telafi_semboller = set()  # telafide mumu oynatılan semboller: fiyatları yalnızca mumlardan (K8)
         self._adimda = False             # telafi adımı işleniyor (adımlar arasında gelen canlı fiyat işlenmez)
+        self._tikte = False              # telafi sürerken biriken canlı tikler oynatılıyor (tikleri_oynat)
+        self._telafi_mum = None          # telafide işlenen mum: (başı, sonu, kapanış noktası mı)
         self._telafi_is = None           # parçalı telafinin kalan işi (K9)
         self.telafi_bekliyor = False
         self.telafi_bekleyen = set()     # akışı kesilip sonradan telafi edilecek semboller: canlı fiyatları işlenmez (K13)
@@ -605,15 +608,24 @@ class Motor:
                 self._mc.discard(hesap["id"])
                 return olaylar
             if d["seviye"] <= hesap["stopOut"]:
-                aday = min((pid for pid, x in d["pozisyonlar"].items() if x["kar"] is not None), key=lambda pid: d["pozisyonlar"][pid]["kar"], default=None)
-                if aday is None:
+                # Aday yalnızca şu an fiyatı olan pozisyonlardan: bayat fiyatlı (hafta sonu, MT5 kopuk) pozisyon kapatılamaz.
+                # Önceden en çok zarardaki bayat pozisyon seçilip fiyat None olunca her saniye çöküyordu (Y1, 20 Ara incelemesi)
+                aday = min((pid for pid, x in d["pozisyonlar"].items() if x["kar"] is not None and not x.get("bayat")),
+                           key=lambda pid: d["pozisyonlar"][pid]["kar"], default=None)
+                p = self.pozisyonlar.get(aday) if aday else None
+                f = p and self.fiyat(hesap, p["sembol"], p["spec"])
+                if not f:
+                    # Kapatılabilecek pozisyon yok: fiyat gelince yeniden denenir; kullanıcı bir kez uyarılır
+                    if hesap["id"] not in self._so_bekliyor:
+                        self._so_bekliyor.add(hesap["id"])
+                        olaylar.append({"tip": "marjinCagrisi", "hesap": hesap["id"], "mesaj": f"⚠ Stop out seviyesi (%{d['seviye']:.1f}) ama zarardaki pozisyonların fiyatı şu an yok (piyasa kapalı ya da bağlantı kopuk); fiyat gelince kapatılacak"})
                     return olaylar
-                p = self.pozisyonlar[aday]
-                f = self.fiyat(hesap, p["sembol"], p["spec"])
                 cikis = self._kaymali(hesap, p["spec"], f[0] if p["yon"] == "al" else f[1], "sat" if p["yon"] == "al" else "al")
+                self._so_bekliyor.discard(hesap["id"])
                 olaylar += self._kapat(hesap, p, cikis, p["miktar"], "stop out", yapici=False)
                 olaylar[-1]["mesaj"] = f"⚠ Stop out (marjin seviyesi %{d['seviye']:.1f}): " + olaylar[-1]["mesaj"]
                 continue
+            self._so_bekliyor.discard(hesap["id"])
             if d["seviye"] <= hesap["marjinCagri"]:
                 if hesap["id"] not in self._mc:
                     self._mc.add(hesap["id"])
@@ -1055,16 +1067,21 @@ class Motor:
         """surekli: (önceki ham bid, ask). Verilirse fiyat oradan buraya kesintisiz geçmiştir (telafide mum içi yol):
         aradaki seviyeler (limit, stop, zarar kes, kâr al) tam seviyelerinden dolar. Verilmezse boşluk kuralı geçerli.
         Kur ya da fiyat eksikliği (Eksik) yalnızca o emri / pozisyonu o tikte atlatır; diğerleri ve öbür hesaplar işlenir (K1, K3)."""
-        if self._kapsam is None and not self._adimda and (self.telafi_bekliyor or sembol in self.telafi_bekleyen or sembol not in self.izlenen()):
+        if self._kapsam is None and not (self._adimda or self._tikte) and (self.telafi_bekliyor or sembol in self.telafi_bekleyen or sembol not in self.izlenen()):
             return []
         olaylar, hesaplar = [], set()
         simdi = self._simdi()
         gecmis_an = self._gecici_zaman is not None  # telafi ya da tekrar: yol noktaları geçmiş zamanlı
+        # Mum içi yolun zamanları uydurma (0/20/40/59 sn): bu mumun içinde konan emre ya da açılan pozisyona mumun
+        # yalnızca kapanışı uygulanır. Yoksa düşen mumda 40. saniyeye konan dip, gerçekte 10. saniyede olsa da
+        # 30. saniyede açılan pozisyonu kapatıyordu (O5). Telafide bu mumda açılan pozisyonlar (cevrimdisi) hariç.
+        mum = self._telafi_mum if self._adimda else None
+        ayni_mumda = lambda an: mum is not None and not mum[2] and mum[0] <= an < mum[1]
         for e in [e for e in self.emirler.values() if e["sembol"] == sembol and self._kapsamda(e)]:
             if e["id"] not in self.emirler:
                 continue
             # Mum yolunun emir konmadan önceki noktaları o emri doldurmaz (K12)
-            if gecmis_an and e.get("zaman") and simdi < e["zaman"]:
+            if gecmis_an and e.get("zaman") and (simdi < e["zaman"] or ayni_mumda(e["zaman"])):
                 continue
             # Süresi dolmuş emir dolmaz; zaman_gecti iptal eder (K28)
             if e.get("bitis") and simdi >= e["bitis"]:
@@ -1077,15 +1094,15 @@ class Motor:
         for p in [p for p in self.pozisyonlar.values() if p["sembol"] == sembol and self._kapsamda(p)]:
             if p["id"] not in self.pozisyonlar:
                 continue
-            if gecmis_an and simdi < p["acilis"]:
-                continue  # pozisyon açılmadan önceki yol noktası onu kapatamaz (K12)
+            if gecmis_an and (simdi < p["acilis"] or (ayni_mumda(p["acilis"]) and not p.get("cevrimdisi"))):
+                continue  # pozisyon açılmadan önceki yol noktası onu kapatamaz (K12, O5)
             hesap = self.hesaplar.get(p["hesap"])
             try:
                 olaylar += self._pozisyon_isle(hesap, p, sembol, surekli, hesaplar)
             except Eksik:
                 continue
         for hid in hesaplar:
-            if hid in self.hesaplar:
+            if hid in self.hesaplar and not self._telafi_bekleyen_hesap(hid):
                 try:
                     olaylar += self._marjin_denetle(self.hesaplar[hid])
                 except Eksik:
@@ -1167,12 +1184,20 @@ class Motor:
             else:
                 pay = _yuvarla_adim(p.get("ilkMiktar", p["miktar"]) * t["oran"] / 100, spec.get("adim"))
                 pay = max(pay, spec.get("min", 0))
-            p["tplar"] = [x for x in p["tplar"] if x is not t]
-            p["tpSayac"] = p.get("tpSayac", 0) + 1  # vurulan kademe sırası: günlükte "Kâr al 2" doğru yazılsın (K24)
-            p["tpVurulanOran"] = p.get("tpVurulanOran", 0.0) + t["oran"]
-            olaylar += self._kapat(hesap, p, sev(t["fiyat"], True), min(pay, p["miktar"]), f"tp{p['tpSayac']}", yapici=True)
+            sira = p.get("tpSayac", 0) + 1  # vurulan kademe sırası: günlükte "Kâr al 2" doğru yazılsın (K24)
+            # Önce kapat, kademe ancak kapanış olunca listeden çıkar: kur eksikken (Eksik) kademe kapanmadan siliniyordu (O3)
+            try:
+                olaylar += self._kapat(hesap, p, sev(t["fiyat"], True), min(pay, p["miktar"]), f"tp{sira}", yapici=True)
+            except Eksik:
+                if olaylar:
+                    return olaylar  # önceki kademeler kapandı; bu kademe sonraki fiyatta yeniden denenir
+                raise
             if p["id"] not in self.pozisyonlar:
                 return olaylar
+            p["tplar"] = [x for x in p["tplar"] if x is not t]
+            p["tpSayac"] = sira
+            p["tpVurulanOran"] = p.get("tpVurulanOran", 0.0) + t["oran"]
+            self._yaz("pozisyon", p, hesap=hesap["id"])
         if p.get("tp") is not None and (cikis >= p["tp"] if uzun else cikis <= p["tp"]):
             olaylar += self._kapat(hesap, p, sev(p["tp"], True), p["miktar"], "tp", yapici=True)
         return olaylar
@@ -1279,6 +1304,7 @@ class Motor:
                 onceki = None
                 for k, fy in enumerate(yol):
                     self._gecici_zaman = t + (0, 20000, 40000, 59000)[k]
+                    self._telafi_mum = (t, t + 60000, k == len(yol) - 1)
                     ham = self._ham(spec, fy, m.get("s"))
                     self._gecici[sembol] = ham
                     if k == 0:
@@ -1287,9 +1313,41 @@ class Motor:
                     onceki = ham
         finally:
             self._adimda = False
+            self._telafi_mum = None
             self._gecici_zaman = eski_zaman  # adımlar arasında canlı işler (öbür semboller) bugünün saatiyle çalışır
         isler["i"] = son
         return son >= len(sira)
+
+    def tikleri_oynat(self, tikler):
+        """Telafi sürerken işlenmeyen canlı fiyatlar (O4, K11): telafi bittikten sonra geliş sırası ve geliş anlarıyla.
+        tikler: [(t ms, sembol, ham bid, ham ask)]. Olaylar canlı sayılır (çevrimdışı işareti yok). Döner: olaylar."""
+        olaylar = []
+        if not tikler:
+            return olaylar
+        eski = self._gecici, self._gecici_zaman, self._telafi, self._telafi_semboller
+        self._tikte, self._telafi = True, True
+        self._telafi_semboller = {s for _, s, _, _ in tikler}
+        self._gecici = {}
+        try:
+            son_sn = None
+            for t, s, b, a in sorted(tikler, key=lambda x: x[0]):
+                self._gecici_zaman = int(t)
+                self._gecici[s] = (b, a)
+                if son_sn != t // 1000:  # süreler, swap, marjin: saniyede bir (canlıdaki gibi)
+                    son_sn = t // 1000
+                    olaylar += self.zaman_gecti()
+                olaylar += self.fiyat_geldi(s)
+        finally:
+            self._tikte = False
+            self._gecici, self._gecici_zaman, self._telafi, self._telafi_semboller = eski
+        return olaylar
+
+    def _telafi_bekleyen_hesap(self, hid):
+        """Canlı işlemde: hesabın akışı kesilip telafi bekleyen sembolde pozisyonu var mı? O hesapta marjin denetimi,
+        telafi bitene kadar ertelenir; yoksa bayat ya da geçmiş fiyatla bugünkü fiyat karışıp stop out olabiliyordu."""
+        if not self.telafi_bekleyen or self._kapsam is not None or self._adimda or self._tikte:
+            return False
+        return any(p["hesap"] == hid and p["sembol"] in self.telafi_bekleyen for p in self.pozisyonlar.values())
 
     def telafi_son_an(self):
         """Telafide işlenen son mumun açılışı (ms) ya da None."""
@@ -1373,11 +1431,14 @@ class Motor:
 
     # ---------- Zaman geçtikçe: süresi dolan emirler, swap, fonlama, marjin ----------
     def zaman_gecti(self):
-        if self._kapsam is None and self.telafi_bekliyor and not self._adimda:
+        if self._kapsam is None and self.telafi_bekliyor and not (self._adimda or self._tikte):
             return []
         simdi = self._simdi()
         olaylar, degisen = [], set()
-        for e in [e for e in self.emirler.values() if e.get("bitis") and simdi >= e["bitis"] and self._kapsamda(e)]:
+        # Akışı kesilip telafi bekleyen semboller (uyku, MT5 kopukluğu): emir süreleri ve swap telafiyle birlikte, o anın
+        # saatiyle işlenir. Önceden uyanınca bugünün saatiyle iptal edilen emir, telafide artık dolamıyordu (O2)
+        bekleyen = self.telafi_bekleyen if (self._kapsam is None and not (self._adimda or self._tikte)) else set()
+        for e in [e for e in self.emirler.values() if e.get("bitis") and simdi >= e["bitis"] and self._kapsamda(e) and e["sembol"] not in bekleyen]:
             self.emirler.pop(e["id"], None)
             self._sil("emir", e["id"])
             olaylar.append({"tip": "suresi doldu", "hesap": e["hesap"], "mesaj": f"{self._ad(e)} emrinin süresi doldu, iptal edildi"})
@@ -1385,7 +1446,7 @@ class Motor:
         fon_f = getattr(self.piyasa, "fonlama", None)
         for p in list(self.pozisyonlar.values()):
             hesap = self.hesaplar.get(p["hesap"])
-            if not hesap or not self._kapsamda(p):
+            if not hesap or not self._kapsamda(p) or p["sembol"] in bekleyen:
                 continue
             # Swap kapalıyken de sayaçlar ilerler (tutar eklenmez); yoksa açılınca kapalı geçen bütün geceler bir anda kesiliyordu (K19)
             swap_acik = hesap.get("swap", True)
@@ -1430,7 +1491,7 @@ class Motor:
             if tutar or eski != (p.get("swapGunu"), p.get("sonFonlama")):
                 self._yaz("pozisyon", p, hesap=p["hesap"])  # yalnızca değiştiyse: uzun telafide her dakika her pozisyonu yazmak yavaştı (K9)
         for hid in {p["hesap"] for p in self.pozisyonlar.values() if self._kapsamda(p)}:
-            if hid in self.hesaplar:
+            if hid in self.hesaplar and not self._telafi_bekleyen_hesap(hid):
                 try:
                     olaylar += self._marjin_denetle(self.hesaplar[hid])
                 except Eksik:

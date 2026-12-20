@@ -125,8 +125,11 @@ def guncelle(ad, hacim=0.0, alim=None, **alanlar):
     son = akis_son.get(ad)
     akis_son[ad] = simdi
     if ad in motor.izlenen():
-        if akis_kesintisi(ad, son, simdi):
-            return  # akış kesilmişti: önce aradaki süre telafi edilir (K13)
+        if akis_kesintisi(ad, son, simdi) or motor.telafi_bekliyor:
+            # Akış kesilmişti (K13) ya da açılış telafisi sürüyor: önce aradaki süre telafi edilir. Bu fiyat kaybolmaz,
+            # telafiden sonra geliş anıyla işlenir (O4)
+            tik_ekle(ad, simdi)
+            return
         try:
             olaylar = motor.fiyat_geldi(ad)
         except Exception as e:
@@ -593,6 +596,12 @@ async def api_mumlar(req):
     return web.json_response(veri)
 
 
+async def api_saglik(req):
+    """baslat.vbs'nin "sunucu açık mı" denetimi. /api/durum'u kullanmıyordu ki bozuk ayar dosyası uyarısı (bir kez
+    gönderilir) pencere açılmadan tüketilmesin (O1)."""
+    return web.json_response({"tamam": True, "surum": SURUM})
+
+
 async def api_durum_al(req):
     veri, uyari = json_oku(DURUM_DOSYASI, {})
     if uyari:
@@ -854,11 +863,16 @@ async def telafi_gorevi(app):
             tur_bas = max(tur_bas, son_mum + 60000)
             if int(time.time() * 1000) - tur_bas < 120000:
                 break
+        # Son oynatılan dakikadan bugüne: telafi sürerken kuyruğa giren canlı fiyatlar, geliş anlarıyla. Ek turlar yalnızca
+        # 2 dakikadan uzun kalanı kapatıyordu; kısa telafide son dakikanın başından bugüne hiç işlenmiyordu (O4, K11).
+        # Bundan sonra await yok: kuyruk boşalırken yeni fiyat gelip kaybolamaz.
+        olaylar += motor.tikleri_oynat(tikleri_al(list(bekleyen_tikler), tur_bas))
         basarili = True
     except Exception as e:
         uyarilar.append(f"telafi hatası: {e}")
         print("Telafi hatası:", e, flush=True)
     finally:
+        bekleyen_tikler.clear()
         motor.telafi_bekliyor = False
         if basarili:
             motor.nabiz()
@@ -889,6 +903,8 @@ KESINTI = {"gorev": None}
 
 def akis_kesintisi(ad, son, simdi):
     """guncelle() çağırır: sembolün akışı uzun süre kesildiyse telafiye al ve bu fiyatı canlı işleme. True: işleme."""
+    if ad in motor.telafi_bekleyen:
+        return True  # telafisi zaten bekliyor ya da sürüyor (uyku algısı önce davranmış olabilir)
     if son is None or motor.telafi_bekliyor:
         return ad in motor.telafi_bekleyen
     # Kesintinin başı, sembolde bugün bekleyen en eski emir / pozisyondan önce olamaz (eski izleme dönemi sayılmaz)
@@ -904,6 +920,45 @@ def akis_kesintisi(ad, son, simdi):
     return True
 
 
+# Telafi sürerken gelen canlı fiyatlar (O4, K11): telafi 1 dakikalık mumlarla yalnızca tamamlanmış dakikaları oynatabilir;
+# son dakikadan bugüne olan kısım ve telafi sürerken gelen fiyatlar bu kuyruktan, geliş anlarıyla işlenir.
+bekleyen_tikler = {}   # sembol -> [(ms, ham bid, ham ask)]
+TIK_SINIRI = 50000     # sembol başına (yalnızca fiyatı değişen tikler tutulur)
+
+
+def tik_ekle(ad, t):
+    d = durum.get(ad) or {}
+    b, a = d.get("b") or d.get("p"), d.get("a") or d.get("p")
+    if not (b and a):
+        return
+    liste = bekleyen_tikler.setdefault(ad, [])
+    if liste and liste[-1][1:] == (b, a):
+        return
+    if len(liste) >= TIK_SINIRI:
+        del liste[: TIK_SINIRI // 10]  # çok uzun telafide en eskiler düşer (onlar zaten mumlarla oynatılır)
+    liste.append((t, b, a))
+
+
+def tikleri_al(semboller, bas):
+    """Kuyruktan çıkar: bas (ms) ve sonrasındaki tikler [(t, sembol, bid, ask)]. Öncekiler mumlarla oynatıldı."""
+    out = []
+    for ad in list(semboller):
+        for t, b, a in bekleyen_tikler.pop(ad, []):
+            if bas is None or t >= bas:
+                out.append((t, ad, b, a))
+    return sorted(out, key=lambda x: x[0])
+
+
+def uyku_algila(once_ms, simdi_ms):
+    """Saniyelik döngü uzun süre çalışmadıysa (PC uyudu): izlenen bütün semboller, ilk fiyatları gelmeden telafiye
+    alınır. Yoksa uyanınca bugünün saatiyle çalışan zaman_gecti, telafide dolacak süreli emirleri iptal ediyordu (O2)."""
+    if motor.telafi_bekliyor:
+        return
+    for ad in list(motor.izlenen()):
+        if ad not in motor.telafi_bekleyen:
+            akis_kesintisi(ad, min(akis_son.get(ad, once_ms), once_ms), simdi_ms)
+
+
 async def kesinti_telafisi():
     await asyncio.sleep(1)  # aynı anda kopan öbür semboller de gelsin (uykudan uyanma)
     while kesinti_kuyrugu:
@@ -915,10 +970,14 @@ async def kesinti_telafisi():
             simdi = int(time.time() * 1000)
             mumlar, _ = await telafi_mumlari(UYG["app"], bas, sorted(semboller), simdi, uyarilar)
             olaylar = await telafi_oynat(mumlar, bas)
+            # Son oynatılan dakikadan sonrası kuyruktaki canlı fiyatlardan (await yok: arada fiyat kaybolmaz) (O4)
+            son_mum = max((m[-1]["t"] + 60000 for m in mumlar.values() if m), default=bas)
+            olaylar += motor.tikleri_oynat(tikleri_al(semboller, max(son_mum, bas)))
         except Exception as e:
             uyarilar.append(f"telafi hatası: {e}")
             print("Kesinti telafisi hatası:", e, flush=True)
         finally:
+            tikleri_al(semboller, None)  # hata olduysa kalanlar atılır
             motor.telafi_bekleyen.difference_update(semboller)
         dakika = round((int(time.time() * 1000) - min(semboller.values())) / 60000)
         if olaylar or uyarilar:
@@ -939,10 +998,17 @@ async def kesinti_telafisi():
 async def sanal_zaman_dongusu():
     """Saniyede bir: süresi dolan emirler, swap (kurumun gece yarısı), fonlama (8 saatte bir), marjin denetimi.
     5 saniyede bir nabız: bir sonraki açılışta buradan bugüne telafi yapılır."""
-    sayac = 0
+    sayac, once = 0, time.time()
     while True:
         await asyncio.sleep(1)
         sayac += 1
+        simdi_sn = time.time()
+        if simdi_sn - once > AKIS_KESINTI_MS / 1000:  # döngü uzun süre çalışmadı: uyku (O2)
+            try:
+                uyku_algila(int(once * 1000), int(simdi_sn * 1000))
+            except Exception as e:
+                print("Uyku algısı hatası:", e, flush=True)
+        once = simdi_sn
         if sayac % 5 == 0:
             try:
                 motor.nabiz()
@@ -1440,6 +1506,7 @@ def uygulama():
     app.router.add_get("/api/akis", api_akis)
     app.router.add_get("/api/mumlar", api_mumlar)
     app.router.add_get("/api/durum", api_durum_al)
+    app.router.add_get("/api/saglik", api_saglik)
     app.router.add_put("/api/durum", api_durum_yaz)
     app.router.add_post("/api/kapat", api_kapat)
     app.router.add_get("/api/guncelleme", api_guncelleme)
