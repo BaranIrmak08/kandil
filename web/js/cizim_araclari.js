@@ -43,9 +43,10 @@ function okBasi(a, b, boyut = 10) {
   return [b, { x: b.x - boyut * Math.cos(aci - 0.45), y: b.y - boyut * Math.sin(aci - 0.45) }, { x: b.x - boyut * Math.cos(aci + 0.45), y: b.y - boyut * Math.sin(aci + 0.45) }];
 }
 function sure(ms) {
-  const d = Math.abs(ms) / 6e4; if (d < 60) return Math.round(d) + "d";
-  const s = d / 60; if (s < 24) return Math.floor(s) + "s " + Math.round(d % 60) + "d";
-  const g = s / 24; return Math.floor(g) + "g " + Math.round(s % 24) + "s";
+  // Önce gösterilen en küçük birime yuvarla, sonra böl: "1g 24s" gibi değerler çıkıyordu (Q12)
+  const dk = Math.round(Math.abs(ms) / 6e4); if (dk < 60) return dk + "d";
+  if (dk < 24 * 60) return Math.floor(dk / 60) + "s " + (dk % 60) + "d";
+  const sa = Math.round(dk / 60); return Math.floor(sa / 24) + "g " + (sa % 24) + "s";
 }
 const isaret = v => (v > 0 ? "+" : v < 0 ? "−" : "");
 function bezier(noktalar, adim = 40) {
@@ -88,15 +89,23 @@ const FIB_AYAR = { renk: "#787b86", kalinlik: 1, stil: "solid", seviyeler: FIB_S
 
 // Grafikten yardımcılar
 // Noktanın mum sırası: kayıttan gelen noktalarda dataIndex olmayabilir, zaman damgasından bul
+export function periyotMs(k) {
+  const p = k.getPeriod?.(); const b = { second: 1e3, minute: 6e4, hour: 36e5, day: 864e5, week: 6048e5, month: 2592e6, year: 31536e6 }[p?.type];
+  return b ? b * (p.span || 1) : null;
+}
+// Zaman damgası varsa sıra her zaman ondan: KLineChart eski mumları başa ekleyince dataIndex'i güncellemiyor (Q17)
 export function ix(k, p) {
-  if (p?.dataIndex != null && Number.isFinite(p.dataIndex)) return p.dataIndex;
-  const L = k.getDataList(); if (!L.length || p?.timestamp == null) return 0;
+  const L = k.getDataList();
+  if (p?.timestamp == null || !L.length) return p?.dataIndex != null && Number.isFinite(p.dataIndex) ? p.dataIndex : 0;
   const t = p.timestamp, son = L.length - 1;
-  if (t >= L[son].timestamp) { const adim = son > 0 ? L[son].timestamp - L[son - 1].timestamp : 6e4; return son + Math.round((t - L[son].timestamp) / adim); }
+  if (t >= L[son].timestamp) { const adim = periyotMs(k) || (son > 0 ? L[son].timestamp - L[son - 1].timestamp : 6e4); return son + Math.round((t - L[son].timestamp) / adim); }  // (Q20)
   if (t <= L[0].timestamp) return 0;
   let lo = 0, hi = son; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (L[m].timestamp <= t) lo = m; else hi = m - 1; }
   return lo;
 }
+// Çapa yüklü geçmişten eskiyse hesap ilk yüklü mumdan yapılıp sessizce yanlış çıkıyordu: uyarı gösterilir (Q23)
+const eskiMi = (k, ...noktalar) => { const L = k.getDataList(); return L.length > 0 && noktalar.some(p => p?.timestamp != null && p.timestamp < L[0].timestamp); };
+const eskiUyari = () => [T(8, 22, "⚠ Çizimin başı yüklü geçmişten eski: hesap için grafiği sola kaydırıp geçmişi yükle", { renk: "#fff", bg: "rgba(242,54,69,0.85)", pad: 5, padY: 3, align: "left", baseline: "top" })];
 const fmt = (k, v) => { const p = k.getSymbol()?.pricePrecision ?? 2; return trMetin(Number(v).toFixed(p)); };
 const pikselY = (k, v) => k.convertToPixel({ value: v }, { paneId: "candle_pane" })?.y;
 const pikselX = (k, i) => k.convertToPixel({ dataIndex: i }, { paneId: "candle_pane" })?.x;
@@ -106,6 +115,8 @@ const oranYaz = (a, d) => a.oranYuzde ? trMetin((d * 100).toFixed(1)) + "%" : tr
 // Fibonacci düzeltme / uzatma için ortak seviye çizimi
 function fibCiz({ c, a, k, b }, deger2y, baslangicX, bitisX, fiyatHesap) {
   const sev = acikSeviyeler(a), sekiller = [];
+  // Çizgi, etiketindeki fiyattan piksele çevrilerek çizilir: log ölçekte piksel doğrusal değil (0,5 çizgisi 141'de, etiket 150, Q9)
+  if (fiyatHesap) { const d2y = deger2y; deger2y = d => { const y = pikselY(k, fiyatHesap(d)); return Number.isFinite(y) ? y : d2y(d); }; }
   const solX = a.solUzat ? 0 : baslangicX, sagX = a.sagUzat ? b.width : bitisX;
   let onceki = null;
   for (const s of sev) {
@@ -210,6 +221,7 @@ ekle({ ad: "regresyon", etiket: "Regresyon trendi", grup: "cizgiler", alt: "Kana
   ayar: { ...CIZGI, kalinlik: 1, sapma: 2, sagUzat: false, ...DOLGU, dolguRenk: "rgba(41,98,255,0.12)", kaynak: "close" }, alanlar: ["cizgi", "sapma", "sagUzat", "dolgu"],
   ciz({ c, a, k, o }) {
     if (c.length < 2) return [];
+    if (eskiMi(k, o.points[0], o.points[1])) return [L([c[0], c[1]], cs(a)), ...eskiUyari()];
     const liste = k.getDataList(); let i0 = ix(k, o.points[0]), i1 = ix(k, o.points[1]);
     if (i0 > i1) [i0, i1] = [i1, i0];
     i0 = Math.max(0, i0); i1 = Math.min(liste.length - 1, i1);
@@ -292,7 +304,8 @@ ekle({ ad: "fibUzatma", etiket: "Trende dayalı Fib uzatması", grup: "fib", alt
     const { c, a, o } = p; if (c.length < 2) return [];
     const s = [L(c.slice(0, 3), cs(a, { renk: a.trendRenk, stil: "dashed", kalinlik: 1 }))];
     if (c.length < 3) return s;
-    const dy = c[1].y - c[0].y, dv = o.points[1].value - o.points[0].value;
+    const yon = a.ters ? -1 : 1;  // "Ters çevir" seviyeleri öbür yöne açar (Q27)
+    const dy = (c[1].y - c[0].y) * yon, dv = (o.points[1].value - o.points[0].value) * yon;
     const x0 = c[2].x, x1 = c[2].x + Math.max(80, Math.abs(c[1].x - c[0].x));
     return s.concat(fibCiz(p, d => c[2].y + dy * d, x0, x1, d => o.points[2].value + dv * d));
   } });
@@ -496,7 +509,7 @@ function pozisyon(uzun) {
       const r = k.getVisibleRange(), liste = k.getDataList();
       let yuk = -Infinity, dus = Infinity; for (let i = r.from; i < r.to && i < liste.length; i++) { yuk = Math.max(yuk, liste[i].high); dus = Math.min(dus, liste[i].low); }
       const aralik = isFinite(yuk) ? yuk - dus : pts[0].value * 0.02, g = pts[0].value, yon = uzun ? 1 : -1;
-      const adim = liste.length > 1 ? liste.at(-1).timestamp - liste.at(-2).timestamp : 6e4;
+      const adim = periyotMs(k) || (liste.length > 1 ? liste.at(-1).timestamp - liste.at(-2).timestamp : 6e4);  // (Q20)
       const t1 = pts[0].timestamp + adim * 25;
       return [pts[0], { timestamp: t1, value: g + yon * aralik * 0.12 }, { timestamp: t1, value: g - yon * aralik * 0.06 }];
     },
@@ -517,11 +530,20 @@ function pozisyon(uzun) {
         P([{ x: x0, y: g.y }, { x: x1, y: g.y }, { x: x1, y: z.y }, { x: x0, y: z.y }], a.zararRenk),
         L([{ x: x0, y: g.y }, { x: x1, y: g.y }], { style: "solid", size: 1, color: a.cizgiRenk }),
       ];
-      // Son mum fiyatı kutunun içindeyse "açık kâr/zarar" alanını göster
+      // Girişten sonraki mumlarda hedef ya da zarar durdura ilk değilen yerde işlem kapanır, alan orada donar
+      // (TradingView'daki gibi). Önceden zarara değip sonra hedefe çıkan fiyat yeşil görünüyordu (Q25)
       const liste = k.getDataList(), son = liste.at(-1);
       if (son && o.points[0].timestamp <= son.timestamp) {
-        const y = Math.max(Math.min(pikselY(k, son.close), Math.max(h.y, z.y)), Math.min(h.y, z.y)), xs = Math.min(x1, pikselX(k, liste.length - 1) ?? x1);
-        if (xs > x0) s.push(P([{ x: x0, y: g.y }, { x: xs, y: g.y }, { x: xs, y }, { x: x0, y }], (son.close - pg) * (uzun ? 1 : -1) >= 0 ? "rgba(8,153,129,0.25)" : "rgba(242,54,69,0.25)", null, false));
+        const i0 = Math.max(0, ix(k, o.points[0])), iSon = Math.min(liste.length - 1, ix(k, o.points[1]));
+        let bitis = null;
+        for (let i = i0 + 1; i <= liste.length - 1 && (a.sagUzat || i <= iSon); i++) {
+          const m = liste[i], zararda = uzun ? m.low <= pz : m.high >= pz, hedefte = uzun ? m.high >= ph : m.low <= ph;
+          if (zararda) { bitis = { i, fiyat: pz }; break; }  // aynı mumda ikisi de: kötümser, önce zarar
+          if (hedefte) { bitis = { i, fiyat: ph }; break; }
+        }
+        const fiyat = bitis ? bitis.fiyat : son.close, iBit = bitis ? bitis.i : liste.length - 1;
+        const y = Math.max(Math.min(pikselY(k, fiyat), Math.max(h.y, z.y)), Math.min(h.y, z.y)), xs = Math.min(x1, pikselX(k, iBit) ?? x1);
+        if (xs > x0) s.push(P([{ x: x0, y: g.y }, { x: xs, y: g.y }, { x: xs, y }, { x: x0, y }], (fiyat - pg) * (uzun ? 1 : -1) >= 0 ? "rgba(8,153,129,0.25)" : "rgba(242,54,69,0.25)", null, false));
       }
       if (a.etiketler) {
         const ort = (Math.max(x0, 0) + Math.min(x1, b.width)) / 2; // uzatılınca etiketler görünen bölümün ortasında
@@ -559,7 +581,7 @@ function olcum(tip) {
     if (tip !== "fiyat") {
       let hacim = 0; const liste = k.getDataList(); const [i0, i1] = [ix(k, p0), ix(k, p1)].sort((x, y) => x - y);
       for (let i = Math.max(0, i0); i <= Math.min(liste.length - 1, i1); i++) hacim += liste[i].volume || 0;
-      satirlar.push(`${cubuk} çubuk, ${sure(p1.timestamp - p0.timestamp)}`, `Hacim ${hacim >= 1e6 ? trMetin((hacim / 1e6).toFixed(2)) + "M" : hacim >= 1e3 ? trMetin((hacim / 1e3).toFixed(2)) + "K" : hacim.toFixed(0)}`);
+      satirlar.push(`${cubuk} çubuk, ${sure(p1.timestamp - p0.timestamp)}`, `Hacim${eskiMi(k, p0, p1) ? " (eksik: geçmiş yüklü değil)" : ""} ${hacim >= 1e6 ? trMetin((hacim / 1e6).toFixed(2)) + "M" : hacim >= 1e3 ? trMetin((hacim / 1e3).toFixed(2)) + "K" : hacim.toFixed(0)}`);
     }
     const ustte = tip === "tarih" ? true : !yukari;
     const yb = ustte ? y1 + 8 : y0 - 8;
@@ -575,6 +597,7 @@ ekle({ ad: "hacimProfili", etiket: "Sabit aralıklı hacim profili", grup: "tahm
   alanlar: ["hacimProfili"],
   ciz({ c, a, k, o }) {
     if (c.length < 2) return [];
+    if (eskiMi(k, o.points[0], o.points[1])) return eskiUyari();
     const liste = k.getDataList(); let [i0, i1] = [ix(k, o.points[0]), ix(k, o.points[1])].sort((x, y) => x - y);
     i0 = Math.max(0, i0); i1 = Math.min(liste.length - 1, i1); if (i1 < i0) return [];
     let yuk = -Infinity, dus = Infinity; for (let i = i0; i <= i1; i++) { yuk = Math.max(yuk, liste[i].high); dus = Math.min(dus, liste[i].low); }
@@ -605,6 +628,7 @@ ekle({ ad: "hacimProfili", etiket: "Sabit aralıklı hacim profili", grup: "tahm
 ekle({ ad: "capaliVwap", etiket: "Çapalı VWAP", grup: "tahmin", alt: "Hacim tabanlı", ikon: "⚓", adim: 1,
   ayar: { renk: "#2962ff", kalinlik: 2, stil: "solid", bantlar: true, bantCarpan: 1, bantRenk: "#4caf50" }, alanlar: ["cizgi", "bantlar"],
   ciz({ a, k, o }) {
+    if (eskiMi(k, o.points[0])) return eskiUyari();
     const liste = k.getDataList(), i0 = Math.max(0, ix(k, o.points[0])); if (i0 >= liste.length) return [];
     let pv = 0, v = 0, pv2 = 0; const orta1 = [], ust = [], alt = [];
     const r = k.getVisibleRange(), bas = i0;

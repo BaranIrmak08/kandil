@@ -84,7 +84,7 @@ function pencereAc(b) {
     const bekle = async () => {
       try {
         const r = await fetch("/api/guncelleme?yerel=1", { cache: "no-store" });
-        if (r.ok && (await r.json()).mevcut === b.son.surum) { location.reload(); return; }
+        if (r.ok && (await r.json()).mevcut === (s.surum || b.son.surum)) { location.reload(); return; }  // pencere açıkken daha yeni sürüm çıkmış olabilir (P18)
       } catch {}
       if (Date.now() - bas > 120000) {
         yaz("Kandil yeniden açılamadı. Pencereyi kapatıp Kandil'i masaüstündeki kısayoldan (baslat.vbs) yeniden aç. Sorun sürerse eski dosyalar veri/guncelleme klasöründe.", true);

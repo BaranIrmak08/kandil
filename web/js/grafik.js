@@ -1,5 +1,5 @@
 // Bir grafik hücresi: KLineChart kurulumu, veri yükleme, canlı mum, gösterge satırı, geri sayım.
-import { TF, trMetin, sayi, isaretli } from "./yardim.js";
+import { TF, trMetin, sayi, isaretli, kacis } from "./yardim.js";
 import * as veri from "./veri.js";
 import { ayarlar } from "./ayarlar.js";
 
@@ -104,7 +104,7 @@ export class Grafik {
 
     this.s = null; this.tf = durum.tf || "1h"; this.tip = durum.tip || "candle_solid";
     this.son = null; this.canli = null; this.nesil = 0; this.aralik = null; this.imlecUstunde = false; this.hamListe = [];
-    this.olcek = durum.olcek || { tip: "normal", ters: false };
+    this.olcek = { tip: "normal", ters: false, ...(durum.olcek || {}) };  // kopya: grafikler ve yerleşimler aynı nesneyi paylaşmasın (S24)
 
     this.k = klinecharts.init(this.el, {
       styles: "dark", locale: "en-US",
@@ -122,7 +122,10 @@ export class Grafik {
       unsubscribeBar: () => (this.canli = null),
     });
     this.k.subscribeAction("onCrosshairChange", c => {
-      this.imlecUstunde = true; this._sonImlec = c; this.gosterge(c.kLineData, c.dataIndex);
+      // KLineChart 10.0.4 aboneye yalnızca {x, y, paneId} veriyor; mum ve indeks grafiğin deposundan okunur (S8)
+      const ic = this.k.getChartStore?.().getCrosshair?.();
+      if (ic && c) c = { ...ic, ...c, kLineData: ic.kLineData ?? c.kLineData, dataIndex: ic.dataIndex ?? c.dataIndex, timestamp: ic.timestamp ?? ic.kLineData?.timestamp ?? c.timestamp };
+      this.imlecUstunde = true; this._sonImlec = c; this.gosterge(c?.kLineData, c?.dataIndex);
       if (!this._disImlec) this.uyg.imlecYay?.(this, c);
     });
     this.k.subscribeAction("onScroll", () => { this.uyg.zamanYay?.(this); this.paneEtiketleri(); });
@@ -152,7 +155,7 @@ export class Grafik {
     this.k.setStyles({
       grid: { show: true, horizontal: izgara(a.yatayIzgara, a.yatayIzgaraRenk), vertical: izgara(a.dikeyIzgara, a.dikeyIzgaraRenk) },
       candle: {
-        type: this.tip === "heikin_ashi" ? "candle_solid" : this.tip === "line" ? "area" : this.tip,
+        type: this.tip === "heikin_ashi" ? "candle_solid" : this.tip === "line" ? "area" : this.tip === "candle_stroke" ? "candle_up_stroke" : this.tip,
         bar: {
           compareRule: "current_open",
           upColor: govde ? a.yukariGovde : saydam, downColor: govde ? a.asagiGovde : saydam, noChangeColor: govde ? a.yukariGovde : saydam,
@@ -184,7 +187,7 @@ export class Grafik {
       },
     });
     this.k.setPaneOptions({ id: "candle_pane", axis: { gap: { top: a.ustMarj / 100, bottom: a.altMarj / 100 } } });
-    this.k.setOffsetRightDistance(Math.max(0, a.sagBosluk) * (this.k.getBarSpace?.().bar || 8));
+    if (this._sagBosluk !== a.sagBosluk) { this._sagBosluk = a.sagBosluk; this.k.setOffsetRightDistance(Math.max(0, a.sagBosluk) * (this.k.getBarSpace?.().bar || 8)); }  // (S21)
     this.k.setTimezone(a.saatDilimi);
     this.$(".alsat").style.display = a.alSatGoster ? "" : "none";
     this.$(".gosterge .baslik").style.display = a.baslikGoster ? "" : "none";
@@ -200,7 +203,7 @@ export class Grafik {
     const a = ayarlar.hepsi(), el = this.$(".filigran");
     el.style.display = a.filigran && this.s ? "" : "none";
     el.style.color = a.filigranRenk;
-    if (this.s) el.innerHTML = `<b>${this.s.ad}, ${TF[this.tf]?.etiket || this.tf}</b><span>${this.s.aciklama || ""}</span>`;
+    if (this.s) el.innerHTML = `<b>${kacis(this.s.ad)}, ${TF[this.tf]?.etiket || this.tf}</b><span>${kacis(this.s.aciklama)}</span>`;
   }
 
   olcekUygula() {
@@ -237,7 +240,7 @@ export class Grafik {
       } else callback([], false);
     } catch (e) {
       if (benim !== this.nesil) return;
-      callback([], false);
+      callback([], type === "forward" ? { forward: true, backward: false } : false);  // geçmişe kaydırmada sonra yeniden denenir (S13)
       if (type === "init") this.hataGoster(`${symbol.ticker} verisi alınamadı. ${e.message || ""}`);
     }
   }
@@ -297,7 +300,10 @@ export class Grafik {
     if ((m.b != null || m.a != null) && !this.tekrar) this.alsat(m.b, m.a);
     if (this.tekrar || !this.son || m.p == null || m.t == null) return;
     const adim = TF[this.tf].ms, son = this.son, p = m.p, hacim = m.q || 0;
-    const yeniMum = this.tf !== "1M" && m.t >= son.t + adim;
+    // Son mumdan en az bir gün sonra gelen ilk fiyat (hafta sonu, uzun kopukluk): mumlar sunucudan yeniden alınır; MT5'te
+    // yaz saati değişen haftanın H2–D1 mum başlangıcı da sunucudan doğru gelir (S14). Uyku ve bağlantı kopması ana.js'te (S5)
+    if (!this.tf.endsWith("M") && m.t - (son.t + adim) >= 864e5) { this.yenidenYukle(); return; }
+    const yeniMum = !this.tf.endsWith("M") && m.t >= son.t + adim;  // ay çubukları takvimle: canlıda yeni ay sunucudan gelir (L7)
     const alim = m.qa, abVar = son.ab != null || alim != null;
     this.son = yeniMum
       ? { t: son.t + Math.floor((m.t - son.t) / adim) * adim, o: p, h: p, l: p, c: p, v: hacim, ...(abVar ? { ab: alim || 0 } : {}) }
@@ -348,7 +354,7 @@ export class Grafik {
     const kaynak = { binance: "Binance", vadeli: "Binance Vadeli" }[this.s.kaynak] || "MT5";
     const acik = this.uyg.acikMi?.(this.s.ad) ?? true;
     const tekrar = this.tekrar ? ' · <span style="color:#f7a600">Tekrar oynatma</span>' : "";
-    this.$(".gosterge .baslik").innerHTML = `${this.s.ad} · ${TF[this.tf]?.etiket || this.tf} · ${kaynak}${tekrar}<span class="acik-mi ${acik ? "acik" : "kapali"}" title="${acik ? "Piyasa açık" : "Piyasa kapalı"}"></span>`;
+    this.$(".gosterge .baslik").innerHTML = `${kacis(this.s.ad)} · ${TF[this.tf]?.etiket || this.tf} · ${kaynak}${tekrar}<span class="acik-mi ${acik ? "acik" : "kapali"}" title="${acik ? "Piyasa açık" : "Piyasa kapalı"}"></span>`;
     const o = this.$(".gosterge .ohlc");
     if (mum) {
       const g = mum.ham || mum;
@@ -366,7 +372,7 @@ export class Grafik {
   paneEtiketleri() { this.uyg.gostergeler?.paneEtiketleri(this); }
 
   durum() {
-    return { s: this.s?.ad, tf: this.tf, tip: this.tip, olcek: this.olcek, gostergeler: this.uyg.gostergeler?.durum(this) || [] };
+    return structuredClone({ s: this.s?.ad, tf: this.tf, tip: this.tip, olcek: this.olcek, gostergeler: this.uyg.gostergeler?.durum(this) || [] });  // derin kopya (S24)
   }
 }
 

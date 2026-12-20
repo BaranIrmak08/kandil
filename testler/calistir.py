@@ -4,7 +4,7 @@
 2) Gerçek veri (BTCUSDT 1 saat, 1000 çubuk) üzerinde ta.js ile ikinci_uygulama.py'yi karşılaştırır.
    ikinci_uygulama.py aynı fonksiyonları Pine'ın çubuk çubuk çalışma biçimiyle, ayrı olarak yazar.
 """
-import json, shutil, subprocess, sys, tempfile, urllib.request
+import json, os, shutil, subprocess, sys, tempfile, urllib.request
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8")
@@ -13,7 +13,8 @@ with tempfile.TemporaryDirectory() as g:
     g = Path(g)
     shutil.copy(KOK.parent / "web" / "js" / "ta.js", g / "ta.mjs")
     shutil.copy(KOK / "ta_test.mjs", g / "ta_test.mjs")
-    veri = urllib.request.urlopen("http://127.0.0.1:8765/api/mumlar?s=BTCUSDT&tf=1h&n=1000").read()
+    port = os.environ.get("GRAFIK_PORT", "8765")  # deneme sunucusu için: GRAFIK_PORT=8766
+    veri = urllib.request.urlopen(f"http://127.0.0.1:{port}/api/mumlar?s=BTCUSDT&tf=1h&n=1000").read()
     (g / "btc.json").write_bytes(veri)
     subprocess.run(["node", str(g / "ta_test.mjs"), str(g / "btc.json"), str(g / "js.json")], check=True)
     subprocess.run([sys.executable, "-I", str(KOK / "ikinci_uygulama.py"), str(g / "btc.json"), str(g / "py.json")], check=True)

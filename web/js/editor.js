@@ -1,6 +1,6 @@
 // Gösterge editörü (TradingView'daki Pine Editör gibi): grafiklerin altında açılan panel.
 // Kendi göstergeler gostergeler/benim/ klasörüne kaydedilir; hazır göstergeler kopyalanarak düzenlenir.
-import { kayit, menuKapat, disariKapat } from "./yardim.js";
+import { kayit, menuKapat, disariKapat, kacis } from "./yardim.js";
 import { pencere, sor, bildirim } from "./pencere.js";
 import { TANIMLAR, yoldanId } from "./gosterge_api.js";
 
@@ -96,7 +96,7 @@ export class Editor {
       this.boyutlandirma();
       addEventListener("resize", () => this.yerlestir());
       addEventListener("beforeunload", e => { if (this.kirli) { e.preventDefault(); e.returnValue = ""; } });
-    })();
+    })().catch(e => { this.hazir = null; bildirim("⚠ Editör yüklenemedi: " + e.message, 6000); throw e; });  // sonraki tıklamada yeniden denenir (S23)
     return this.hazir;
   }
 
@@ -152,19 +152,25 @@ export class Editor {
   }
 
   dosyaAdi(yazi) {
-    return String(yazi || "").trim().toLocaleLowerCase("tr").replace(/\.js$/, "").replace(/\s+/g, "-").replace(/[^\wçğıöşü\-]/g, "").slice(0, 60);
+    // toLowerCase (Türkçe değil): "RSI" → "rsi" (önce "rsı" oluyordu, S16). Latin dışı harfler atılır; boş kalırsa kaydet uyarır
+    return String(yazi || "").trim().replace(/İ/g, "i").toLowerCase().replace(/\.(js|pine)$/, "").replace(/\s+/g, "-").replace(/[^\wçğıöşü\-]/g, "").slice(0, 60);
   }
 
   // Sözdizimini klasik betik olarak dene: satır ve sütun numarası alabilmek için
   sozdizimi(metin) {
     return new Promise(coz => {
-      const kod = metin.replace(/export\s+default/, "window.__gostergeDeneme =");
+      // Modül olarak denenir: klasik betikte üst düzey const kalıcı oluyor, ikinci kayıtta "already declared" veriyordu;
+      // import/export da hata sayılıyordu (S15). Göreli import'lar denetimde çözülemez: onları içeren satırlar atlanır.
+      const kod = metin.replace(/^\s*import\s[^;]*;?\s*$/gm, m => "//" + m.replace(/\n/g, " "));
       const blob = URL.createObjectURL(new Blob([kod + "\n//# sourceURL=gosterge-denetim.js"], { type: "text/javascript" }));
       let hata = null;
       const dinle = e => { if (String(e.filename || "").includes(blob) || String(e.filename || "").includes("gosterge-denetim")) { hata = { mesaj: e.message, satir: e.lineno, sutun: e.colno }; e.preventDefault(); } };
       addEventListener("error", dinle);
-      const s = document.createElement("script"); s.src = blob;
-      s.onload = s.onerror = () => { removeEventListener("error", dinle); s.remove(); URL.revokeObjectURL(blob); delete window.__gostergeDeneme; coz(hata); };
+      const s = document.createElement("script"); s.type = "module"; s.src = blob;
+      let bitti = false;
+      const bitir = () => { if (bitti) return; bitti = true; removeEventListener("error", dinle); s.remove(); URL.revokeObjectURL(blob); coz(hata); };
+      s.onload = s.onerror = () => setTimeout(bitir, 0);
+      setTimeout(bitir, 3000);
       document.head.appendChild(s);
     });
   }
@@ -179,18 +185,22 @@ export class Editor {
     let yol = this.yol;
     if (!yol || yol.startsWith("hazir/")) {
       const onerilen = yol ? yol.replace("hazir/", "").replace(/\.(js|pine)$/, "") + "-kopya" : (pine ? metin.match(/(?:indicator|strategy)\s*\(\s*(?:title\s*=\s*)?["']([^"']+)/)?.[1] : metin.match(/ad:\s*["'`]([^"'`]+)/)?.[1]) || "gostergem";
-      const ad = this.dosyaAdi(await sor("Dosya adı (gostergeler/benim/ klasörüne kaydedilir)", this.dosyaAdi(onerilen)));
-      if (!ad) return null;
+      const girilen = await sor("Dosya adı (gostergeler/benim/ klasörüne kaydedilir)", this.dosyaAdi(onerilen));
+      const ad = this.dosyaAdi(girilen);
+      if (!ad) { if (girilen?.trim()) bildirim("⚠ Dosya adında Latin harf, rakam, - ya da _ olmalı", 5000); return null; }
       yol = `benim/${ad}.${pine ? "pine" : "js"}`;
-      if (TANIMLAR[yoldanId(yol)] && !confirm(`${ad}.js zaten var. Üzerine yazılsın mı?`)) return null;
+      // Yüklenemeyen dosyalar da sayılsın: denetim sunucudaki dosya listesinden, büyük/küçük harf duyarsız (S12)
+      let dosyalar = [];
+      try { dosyalar = (await (await fetch("/api/gostergeler")).json()).map(x => x.yol.toLowerCase()); } catch {}
+      if ((dosyalar.includes(yol.toLowerCase()) || TANIMLAR[yoldanId(yol)]) && !confirm(`${ad}.${pine ? "pine" : "js"} zaten var. Üzerine yazılsın mı? (eskisi .bak olarak saklanır)`)) return null;
     }
     const r = await fetch("/api/gosterge?yol=" + encodeURIComponent(yol), { method: "PUT", body: metin });
     const v = await r.json();
-    if (!r.ok) { this.konsol("✕ " + (v.hata || "Kaydedilemedi"), "hata"); return null; }
+    if (!r.ok) { this.konsol("✕ " + kacis(v.hata || "Kaydedilemedi"), "hata"); return null; }
     this.yol = yol; this.kirli = false; this.durum();
     try {
       const id = await this.u.gostergeler.yenidenYukle(yol);
-      if (!sessiz) this.konsol(`✓ Kaydedildi: <b>${yol}</b> (“${TANIMLAR[id].ad}”)`, "tamam");
+      if (!sessiz) this.konsol(`✓ Kaydedildi: <b>${kacis(yol)}</b> (“${kacis(TANIMLAR[id].ad)}”)`, "tamam");
       this.cm.getAllMarks().forEach(m => m.clear());
       return id;
     } catch (e) {
@@ -205,14 +215,15 @@ export class Editor {
     if (sorunlu.length) this.konsol(`⚠ Satır ${sorunlu.join(", ")}: blok (if/for/fonksiyon) içinde request.security. Pine'da geçerli ama PineTS'in bu sürümünde if içindeki çağrı hata verebilir. Hata alırsan çağrıyı bloğun dışına (en sola) al; sonucu blok içinde kullanabilirsin.`, "uyari");
   }
 
-  async farkliKaydet() { const eski = this.yol; this.yol = null; const id = await this.kaydet(); if (!id) this.yol = eski; this.durum(); }
+  // Yeni dosya yazıldı ama yüklenemediyse yol yeni dosyada kalır; yoksa sonraki Ctrl+S yeni kodu eski dosyanın üstüne yazardı (S3)
+  async farkliKaydet() { const eski = this.yol; this.yol = null; const id = await this.kaydet(); if (!id && this.yol === null) this.yol = eski; this.durum(); }
 
   async grafigeEkle() {
     const id = await this.kaydet(true); if (!id) return;
     const h = this.u.aktif;
     const var_ = this.u.gostergeler.liste(h).some(g => g.id === id);
     if (!var_) this.u.gostergeler.ekle(h, id);
-    this.konsol(var_ ? `✓ Kaydedildi, grafikteki “${TANIMLAR[id].ad}” güncellendi` : `✓ Kaydedildi ve grafiğe eklendi: “${TANIMLAR[id].ad}”`, "tamam");
+    this.konsol(var_ ? `✓ Kaydedildi, grafikteki “${kacis(TANIMLAR[id].ad)}” güncellendi` : `✓ Kaydedildi ve grafiğe eklendi: “${kacis(TANIMLAR[id].ad)}”`, "tamam");
   }
 
   // Hesap sırasında çıkan hata (gösterge yöneticisinden gelir)

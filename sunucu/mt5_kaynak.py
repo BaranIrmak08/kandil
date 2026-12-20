@@ -62,8 +62,23 @@ def utc2srv(ts):
     return int(b.replace(tzinfo=UTC).timestamp()) + SAAT["fark"]
 
 
-def _tur(yol):
-    return TURLER.get(yol.split("\\")[0].lower(), "diger")
+# Başka kurumların klasör adları (MetaQuotes dışı) ve hesap modu (trade_calc_mode): yalnızca MetaQuotes adları
+# tanınınca "Indices", "Shares", "Cryptocurrencies" "diger" oluyor, sanal işlemde forex kaldıracı uygulanıyordu (L22, K29)
+TUR_ANAHTARLARI = [("kripto", ("crypto",)), ("forex", ("forex", "fx", "currenc", "major", "minor", "exotic")), ("endeks", ("indic", "index", "cash")),
+                   ("hisse", ("share", "stock", "equit", "nasdaq", "nyse", "cfd stock")),
+                   ("emtia", ("metal", "gold", "silver", "energ", "oil", "commod", "spot"))]
+
+
+def _tur(yol, mod=None):
+    kok = str(yol or "").split("\\")[0].lower()
+    if kok in TURLER:
+        return TURLER[kok]
+    tam = str(yol or "").lower()
+    for tur, anahtarlar in TUR_ANAHTARLARI:
+        if any(a in tam for a in anahtarlar):
+            return tur
+    # Hesap modu: 0/5 forex, 3 endeks CFD'si, 32+ borsa hissesi/vadelisi
+    return {0: "forex", 5: "forex", 3: "endeks", 32: "hisse", 33: "endeks", 34: "endeks", 35: "hisse"}.get(mod, "diger")
 
 
 def _fark_yazisi(sn):
@@ -126,16 +141,22 @@ class MT5:
         self._sonraki = 0.0          # başarısız bağlantıdan sonra bir sonraki deneme zamanı (sürekli denemesin)
 
     # ---------- Terminal yönetimi ----------
-    def _yol(self, calisan):
-        if calisan:
-            return calisan[0][1]
+    def _kayitli_yol(self):
         try:
             y = json.loads(YOL_DOSYASI.read_text(encoding="utf-8")).get("yol")
             if y and os.path.exists(y):
                 return y
         except (OSError, ValueError):
             pass
-        return VARSAYILAN_YOL if os.path.exists(VARSAYILAN_YOL) else None
+        return None
+
+    def _yol(self, calisan):
+        # Birden çok terminal açıkken önce kayıtlı yoldaki: süreç numarasına göre seçilen kurum açılıştan açılışa
+        # değişiyor, liste kodları her seferinde başka kuruma göre yeniden yazılıyordu (L25)
+        kayitli = self._kayitli_yol()
+        if calisan:
+            return next((y for _, y in calisan if mt5_pencere.ayni_yol(y, kayitli)), calisan[0][1])
+        return kayitli or (VARSAYILAN_YOL if os.path.exists(VARSAYILAN_YOL) else None)
 
     def _yolu_kaydet(self):
         try:
@@ -149,6 +170,10 @@ class MT5:
 
     def _sahiplen(self, pid, neden):
         self.bizim = pid
+        try:
+            self._bizim_yol = psutil.Process(pid).exe()  # yeniden başlayan ya da "aç" isteği yapan süreç bununla tanınır
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            self._bizim_yol = None
         print(f"MT5 {neden} (gizli, süreç {pid}); Kandil kapanınca o da kapanacak", flush=True)
         if not (self._izleyici and self._izleyici.is_alive()):
             self._izleyici = threading.Thread(target=self._izle, daemon=True)
@@ -161,12 +186,13 @@ class MT5:
             try:
                 pid = self.bizim
                 if not psutil.pid_exists(pid):
-                    # Kapandı (güncelleme ya da çökme): birkaç saniye içinde yenisi açılırsa onu da gizle
-                    son = time.time() + 15
+                    # Kapandı (güncelleme ya da çökme): birkaç saniye içinde yenisi açılırsa onu da gizle. Yalnızca aynı
+                    # exe'den ve ölümden SONRA başlayan süreç: yoksa kullanıcının kendi açtığı MT5 sahipleniliyordu (L8)
+                    olum, son = time.time() - 1, time.time() + 15
                     yeni = None
                     while time.time() < son and not yeni:
                         time.sleep(0.5)
-                        yeni = next((p for p, _ in mt5_pencere.surecler()), None)
+                        yeni = next((p for p, y in mt5_pencere.surecler() if mt5_pencere.ayni_yol(y, getattr(self, "_bizim_yol", None)) and mt5_pencere.baslangic(p) >= olum), None)
                     if yeni and not self.uyku:
                         time.sleep(2)
                         w = mt5_pencere.ana_pencere(yeni)
@@ -177,11 +203,11 @@ class MT5:
                     else:
                         self.bizim = None
                     continue
-                if not mt5_pencere.gizli_mi(pid):
+                if mt5_pencere.gizli_mi(pid) is False:  # None: pencere yok (güncelleniyor), bilinmiyor (L20)
                     print("MT5 penceresi görünür oldu: terminal artık senin, Kandil kapatmayacak", flush=True)
                     self.bizim = None
                     break
-                if any(p != pid for p, _ in mt5_pencere.surecler()):
+                if any(p != pid and mt5_pencere.ayni_yol(y, getattr(self, "_bizim_yol", None)) for p, y in mt5_pencere.surecler()):  # başka kurumun MT5'i sayılmaz (L18)
                     # Biri MT5'i açmaya çalıştı: ikinci kopya kapanır, sonra pencereyi göster
                     time.sleep(1.5)
                     if psutil.pid_exists(pid):
@@ -214,7 +240,7 @@ class MT5:
         self.bagli = False
         pid, self.bizim = self.bizim, None
         if pid and psutil.pid_exists(pid):
-            if mt5_pencere.gizli_mi(pid):
+            if mt5_pencere.gizli_mi(pid) is not False:  # pencere yoksa da (açılıyor) bizimdir, kapatılır (L20)
                 ok = mt5_pencere.kapat(pid)
                 print("Kandil'in açtığı MT5 kapatıldı" if ok else "MT5 kapanmadı, açık bırakıldı", flush=True)
             else:
@@ -226,7 +252,7 @@ class MT5:
             return set()
         hesap = getattr(mt5.account_info(), "server", None)
         if self._isimler[0] != hesap or not self._isimler[1]:
-            self._isimler = (hesap, {s.name: _tur(s.path) for s in mt5.symbols_get() or []})
+            self._isimler = (hesap, {s.name: _tur(s.path, getattr(s, "trade_calc_mode", None)) for s in mt5.symbols_get() or []})
         return self._isimler[1]
 
     def saati_bul(self):
@@ -301,7 +327,7 @@ class MT5:
             return []
         out = []
         for s in mt5.symbols_get() or []:
-            out.append((s.name, s.description, s.digits, _tur(s.path)))
+            out.append((s.name, s.description, s.digits, _tur(s.path, getattr(s, "trade_calc_mode", None))))
         return out
 
     # ---------- Sanal işlem için (yalnızca okuma) ----------
@@ -394,6 +420,13 @@ class MT5:
             pass
         calisan = mt5_pencere.surecler()
         yol = self._yol(calisan)
+        if not self.bizim:
+            # Önceki oturumdan (çökme, kapanmayan terminal) kalan GİZLİ terminal kullanıcının değildir: sahiplenilir ki
+            # Kandil kapanınca kapansın; yoksa görünmez hâlde sürekli çalışıyordu (L15)
+            for p, y in calisan:
+                if mt5_pencere.ayni_yol(y, yol) and mt5_pencere.gizli_mi(p) is True:
+                    self._sahiplen(p, "önceki oturumdan kalmış, sahiplenildi")
+                    break
         if not calisan and yol:
             pid = mt5_pencere.gizli_baslat(yol)
             if pid:
@@ -490,6 +523,14 @@ class MT5:
     def onceki_kapanis(self, kod):
         r = self.mumlar(kod, "1d", None, 2)
         return r[-2]["c"] if r and len(r) == 2 else None
+
+    def acil_kapat(self):
+        """MT5 kuyruğu meşgulken kapanış: kütüphaneye dokunmadan, yalnızca Kandil'in gizli terminaline WM_CLOSE (L5)."""
+        pid, self.bizim = self.bizim, None
+        self.uyku = True
+        if pid and psutil.pid_exists(pid) and mt5_pencere.gizli_mi(pid) is not False:
+            ok = mt5_pencere.kapat(pid)
+            print("Kandil'in açtığı MT5 (kuyruk meşgulken) kapatıldı" if ok else "MT5 kapanmadı", flush=True)
 
     def kapat(self):
         """Sunucu kapanıyor: bağlantıyı bırak, Kandil'in açtığı gizli terminali kapat."""

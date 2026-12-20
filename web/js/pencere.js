@@ -7,8 +7,9 @@ export function pencere({ baslik, genislik = 560, icerik, sekmeler, altSol, tama
   p.innerHTML = `<div class="p-ust"><span>${baslik}</span><button class="p-kapat" title="Kapat">✕</button></div><div class="p-govde"></div><div class="p-alt"><div class="p-alt-sol"></div><div class="p-alt-sag"></div></div>`;
   arka.appendChild(p); document.body.appendChild(arka);
   const govde = p.querySelector(".p-govde");
-  const kapat = (onay) => { arka.remove(); document.removeEventListener("keydown", tus, true); kapaninca?.(onay); };
+  const kapat = (onay) => { document.querySelector(".renk-palet")?.remove(); arka.remove(); document.removeEventListener("keydown", tus, true); kapaninca?.(onay); };  // iptalden sonra açık kalan paletten renk seçilemesin (S19)
   const tus = e => {
+    if (!arka.isConnected) { document.removeEventListener("keydown", tus, true); return; }  // kapatHepsi ile kaldırılan pencere (P6)
     if (e.key === "Escape") { e.stopPropagation(); iptal?.(); kapat(false); }
     if (e.key === "Enter" && tamam && !(e.target.tagName === "TEXTAREA")) { e.preventDefault(); e.stopPropagation(); if (tamam() !== false) kapat(true); }
   };
@@ -127,8 +128,11 @@ export function renkSec(deger, degisti, { alfa = true } = {}) {
     const br = b.getBoundingClientRect();
     p.style.left = Math.min(br.left, innerWidth - p.offsetWidth - 8) + "px";
     p.style.top = (br.bottom + p.offsetHeight + 8 > innerHeight ? br.top - p.offsetHeight - 4 : br.bottom + 4) + "px";
-    const dis = ev => { if (!p.contains(ev.target)) { p.remove(); removeEventListener("mousedown", dis, true); } };
+    const kapa = () => { p.remove(); removeEventListener("mousedown", dis, true); removeEventListener("keydown", esc, true); };
+    const dis = ev => { if (!p.contains(ev.target)) kapa(); };
+    const esc = ev => { if (ev.key === "Escape" && p.isConnected) { ev.stopPropagation(); ev.preventDefault(); kapa(); } };  // Esc önce paleti kapatır (S19)
     setTimeout(() => addEventListener("mousedown", dis, true), 0);
+    addEventListener("keydown", esc, true);
   };
   return b;
 }
@@ -148,6 +152,7 @@ export function bildirim(yazi, sure = 2500) {
   const d = document.createElement("div"); d.className = "bildirim"; d.innerHTML = yazi; k.appendChild(d);
   while (k.children.length > 4) k.firstElementChild.remove(); // hızlı tekrar oynatmada ekranı kaplamasın: en eskiler düşer
   setTimeout(() => d.remove(), sure);
+  return d;
 }
 
 // Basit soru penceresi

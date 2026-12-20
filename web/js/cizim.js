@@ -1,12 +1,15 @@
 // Çizim yöneticisi: sol araç çubuğu, çizim oluşturma, seçim çubuğu, ayar penceresi, şablonlar,
 // geri al/yinele, sembol başına kayıt, grafikler arası eşitleme, nesne ağacı, kısayollar.
 import { ARACLAR, ARAC, GRUPLAR, araclariKaydet, DUZLESTIR, DUZ, SECIM, tutamacCoz } from "./cizim_araclari.js";
-import { kayit, menuAc, menuKapat, TF, disariKapat } from "./yardim.js";
+import { kayit, menuAc, menuKapat, TF, disariKapat, kacis, yereldenUtc, utcdenYerel } from "./yardim.js";
 import { pencere, baslik, satir, onayKutusu, secim, sayiGir, yaziGir, renkSec, kalinlikSec, stilSec, dugme, sor, bildirim } from "./pencere.js";
+import { ayarlar } from "./ayarlar.js";
 
 const GRUP = "cizim";
 const kopya = x => JSON.parse(JSON.stringify(x));
-const tfGrubu = tf => ({ m: "dakika", h: "saat", d: "gun", w: "hafta", M: "ay" })[tf.slice(-1)] || "saat";
+// Sıra değeri: KLineChart üstüne gelinen çizime geçici 2^53 veriyor; diske o değer yazılınca "Öne getir" çalışmıyordu (Q5)
+const zTemiz = z => (Number.isFinite(z) && Math.abs(z) < 1e6 ? z : 0);
+const tfGrubu = tf => ({ s: "saniye", m: "dakika", h: "saat", d: "gun", w: "hafta", M: "ay" })[tf.slice(-1)] || "saat";  // saniye "saat" sayılıyordu (Q26)
 const IMLECLER = [["arti", "＋", "Artı"], ["nokta", "•", "Nokta"], ["ok", "➚", "Ok"], ["silgi", "⌫", "Silgi"]];
 
 export class CizimYoneticisi {
@@ -39,6 +42,8 @@ export class CizimYoneticisi {
     addEventListener("mousedown", shiftAyarla, true);
     DUZ.uygula = (t, p) => this.duzlestir(t, p);
     DUZ.surukle = (t, p) => this.surukleDuzlestir(t, p);
+    // Fare grafiğin dışında bırakılırsa KLineChart onPressedMoveEnd'i çağırmayabilir: sürükleme bayrağı yine düşsün
+    window.addEventListener("pointerup", () => setTimeout(() => { this.surukleniyor = null; }, 0), true);
     // Ctrl + sol tıkla sürükle: seçim kutusu (kutunun içinde kalan çizimler birlikte seçilir)
     this.coklu = null; // { h }
     addEventListener("mousedown", e => this.kutuBaslat(e), true);
@@ -158,13 +163,15 @@ export class CizimYoneticisi {
     this.duzNokta(this.cizilen.h.k, points[i - 1], b);
   }
   // Bitmiş çizimin noktasını sürüklerken Shift: komşu noktaya göre aynı kilit
+  // KLineChart override() ile nokta verilen her çağrıda da (yeniden yükleme, geri al) bunu çalıştırır: yalnızca gerçekten
+  // sürüklenen çizimde ve o çizimin kendi grafiğiyle düzleştir; yoksa Shift basılıyken yüklenen çizimler bükülür (Q4)
   surukleDuzlestir(t, { performPointIndex: i, points }) {
-    if (!this.shift || typeof i !== "number" || !points[i]) return;
+    if (!this.shift || !this.surukleniyor || typeof i !== "number" || !points[i]) return;
     let komsu;
     if (DUZLESTIR[t.ad] === "hepsi") komsu = i > 0 ? i - 1 : 1;   // çoklu çizgi: önceki nokta (ilk noktada sonraki)
     else if (i <= 1) komsu = 1 - i;                               // ilk kenar: diğer ucu
     else return;                                                  // kanal genişliği gibi noktalar serbest
-    const h = this.cizilen?.h || this.u.aktif; if (!h || !points[komsu]) return;
+    const h = this.surukleniyor; if (!h?.k || !points[komsu]) return;
     this.duzNokta(h.k, points[komsu], points[i]);
   }
   // Bitmiş çizimin tamamını sürüklerken Shift: yalnızca sağa-sola gider, fiyatı değişmez.
@@ -339,16 +346,17 @@ export class CizimYoneticisi {
     const t = ARAC[c.ad];
     const gorunur = !c.gizli && !this.hepsiGizli && (c.ayar?.gorunurluk?.[tfGrubu(h.tf)] ?? true);
     return {
-      name: "tv_" + c.ad, groupId: GRUP, id: c.id, points: c.points, extendData: { ad: c.ad, ayar: c.ayar, kimlik: c.kimlik || c.id || "c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), gizli: !!c.gizli },
-      lock: !!c.kilit || this.hepsiKilitli, visible: gorunur, mode: this.mod(), zLevel: c.z || 0,
+      name: "tv_" + c.ad, groupId: GRUP, id: c.id, points: c.points,
+      extendData: { ad: c.ad, ayar: c.ayar, kimlik: c.kimlik || c.id || "c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), gizli: !!c.gizli, kilit: !!c.kilit, z: zTemiz(c.z) },
+      lock: !!c.kilit || this.hepsiKilitli, visible: gorunur, mode: this.mod(), zLevel: zTemiz(c.z),
       onDrawEnd: e => { setTimeout(() => this.cizimBitti(h, e.overlay), 0); },
       onSelected: e => { if (this.coklu) this.cokluBirak(); this.secili = { h, id: e.overlay.id }; this.seciliCubuk(); },
       onDeselected: e => { if (this.secili?.id === e.overlay.id) { this.secili = null; this.seciliCubuk(); } },
-      onPressedMoveStart: e => { e.overlay._tutamac = tutamacCoz(e.figure?.key); },
+      onPressedMoveStart: e => { e.overlay._tutamac = tutamacCoz(e.figure?.key); this.surukleniyor = h; },
       onPressedMoving: e => this.yatayTasi(e),
-      onPressedMoveEnd: e => { if (e?.overlay) e.overlay._tutamac = null; this.kaydet(h); this.seciliCubuk(); },
+      onPressedMoveEnd: e => { if (e?.overlay) e.overlay._tutamac = null; this.surukleniyor = null; this.kaydet(h); this.seciliCubuk(); },
       onDoubleClick: e => { if (e.overlay.currentStep === -1 || e.overlay.points.length >= (t.adim || 1)) this.ayarPenceresi(h, e.overlay.id); },
-      onClick: e => { if (this.imlec === "silgi") { h.k.removeOverlay({ id: e.overlay.id }); this.kaydet(h); } },
+      onClick: e => { if (this.imlec === "silgi") { h.k.removeOverlay({ id: e.overlay.id }); this.secimiDusur(e.overlay.id); this.kaydet(h); } },  // (Q16)
       onRightClick: e => {
         e.preventDefault?.(); this._sagTik = Date.now();
         if (this.cizilen?.id === e.overlay.id) { this.iptal(); return; } // yarım çizimde sağ tık: Esc gibi iptal
@@ -378,9 +386,11 @@ export class CizimYoneticisi {
   cokNoktaliBitir() {
     const { h, id, ad } = this.cizilen; const o = h.k.getOverlays({ id })[0]; if (!o) return;
     let pts = o.points.map(p => ({ timestamp: p.timestamp, value: p.value }));
-    // Çift tıklama iki nokta ekler; tekrar edenleri ve son gezen noktayı temizle
+    // Son nokta fareyi izleyen geçici noktadır, ama yalnızca fare son tıklamadan sonra oynadıysa ondan farklıdır;
+    // oynamadıysa (çift tık, Enter) son köşeyle aynıdır ve aşağıdaki tekrar süzgeci onu zaten birleştirir (Q10)
+    const ham = pts, gezenFarkli = ham.length > 2 && (ham.at(-1).timestamp !== ham.at(-2).timestamp || ham.at(-1).value !== ham.at(-2).value);
+    if (gezenFarkli) pts = pts.slice(0, -1);
     pts = pts.filter((p, i) => i === 0 || p.timestamp !== pts[i - 1].timestamp || p.value !== pts[i - 1].value);
-    if (pts.length > 2) pts.pop();
     this.cizilen = null; h.k.removeOverlay({ id }); this.ipucu(h, null); this.secimiDusur(id);
     if (pts.length >= 2) { h.k.createOverlay(this.olusturma(h, { ad, ayar: o.extendData.ayar, points: pts })); this.kaydet(h); }
     this.bitir(h, ad);
@@ -392,7 +402,7 @@ export class CizimYoneticisi {
   seriKaydet(h) {
     return this.overlaylar(h).filter(o => o.id !== this.cizilen?.id).map(o => ({
       id: o.extendData.kimlik || o.id, ad: o.extendData.ad, points: o.points.map(p => ({ timestamp: p.timestamp, value: p.value })),
-      ayar: o.extendData.ayar, kilit: o._kilit ?? (o.lock && !this.hepsiKilitli), gizli: o.extendData.gizli || false, z: o.zLevel || 0,
+      ayar: o.extendData.ayar, kilit: o._kilit ?? o.extendData.kilit ?? (o.lock && !this.hepsiKilitli), gizli: o.extendData.gizli || false, z: zTemiz(o.extendData.z ?? o.zLevel),  // (Q19, Q5)
     }));
   }
   kaydet(h, gecmiseYaz = true) {
@@ -407,6 +417,7 @@ export class CizimYoneticisi {
     if (!document.getElementById("nesne-panel").hidden) this.nesneAgaci();
   }
   yukle(h) {
+    if (this.cizilen?.h === h) this.iptal();  // çizerken Ctrl+Z araç takılı kalıyordu (Q7)
     h.k.removeOverlay({ groupId: GRUP });
     if (this.secili?.h === h) { this.secili = null; this.seciliCubuk(); }
     for (const c of this.liste(h)) h.k.createOverlay(this.olusturma(h, { ...kopya(c), kimlik: c.id }));
@@ -449,20 +460,21 @@ export class CizimYoneticisi {
     const g = o.extendData.ayar.gorunurluk?.[tfGrubu(h.tf)] ?? true;
     h.k.overrideOverlay({ id, visible: g && !o.extendData.gizli && !this.hepsiGizli });
   }
-  kilitle(h, id) { const o = this.bul(h, id); if (!o) return; const k = !(o._kilit ?? o.lock); o._kilit = k; h.k.overrideOverlay({ id, lock: k || this.hepsiKilitli }); this.kaydet(h); this.seciliCubuk(); }
+  kilitle(h, id) { const o = this.bul(h, id); if (!o) return; const k = !(o._kilit ?? o.extendData.kilit ?? o.lock); o._kilit = k; h.k.overrideOverlay({ id, lock: k || this.hepsiKilitli, extendData: { ...o.extendData, kilit: k } }); this.kaydet(h); this.seciliCubuk(); }
   gizle(h, id) { const o = this.bul(h, id); if (!o) return; const gz = !o.extendData.gizli; h.k.overrideOverlay({ id, extendData: { ...o.extendData, gizli: gz }, visible: !gz && !this.hepsiGizli }); this.kaydet(h); }
   klonla(h, id) {
     const o = this.bul(h, id); if (!o) return;
-    const liste = h.k.getDataList(), adim = liste.length > 1 ? liste.at(-1).timestamp - liste.at(-2).timestamp : 6e4;
+    const adim = TF[h.tf]?.ms || 6e4;  // son iki mumun farkı hafta sonunda çok büyüktü (Q20)
     const pts = o.points.map(p => ({ timestamp: p.timestamp + adim * 5, value: p.value }));
     h.k.createOverlay(this.olusturma(h, { ad: o.extendData.ad, ayar: kopya(o.extendData.ayar), points: pts }));
     this.kaydet(h);
   }
   sil(h, id) { h.k.removeOverlay({ id }); if (this.secili?.id === id) { this.secili = null; this.seciliCubuk(); } this.kaydet(h); }
   sira(h, id, yon) {
-    const tum = this.overlaylar(h), z = tum.map(o => o.zLevel || 0);
+    const tum = this.overlaylar(h), z = tum.map(o => zTemiz(o.extendData.z ?? o.zLevel));
     const yeni = yon > 0 ? Math.max(0, ...z) + 1 : Math.min(0, ...z) - 1;
-    h.k.overrideOverlay({ id, zLevel: yeni }); this.kaydet(h);
+    const o = this.bul(h, id); if (!o) return;
+    h.k.overrideOverlay({ id, zLevel: yeni, extendData: { ...o.extendData, z: yeni } }); this.kaydet(h);
   }
 
   // Seçili çizimin üstündeki küçük araç çubuğu
@@ -499,7 +511,7 @@ export class CizimYoneticisi {
     const m = document.createElement("div"); m.className = "menu"; m.id = "acik-menu";
     const oge = (y, f, kisa = "") => this.menuOgesi(m, `${y}${kisa ? `<span class="kisayol">${kisa}</span>` : ""}`, f);
     oge("⚙ Ayarlar…", () => this.ayarPenceresi(h, id));
-    oge("⧉ Klonla", () => this.klonla(h, id), "Ctrl+Sürükle");
+    oge("⧉ Klonla", () => this.klonla(h, id));  // "Ctrl+Sürükle" kısayolu yoktu (Q8)
     oge("📋 Kopyala", () => { this.pano = { ad: o.extendData.ad, ayar: kopya(o.extendData.ayar), points: o.points.map(p => ({ timestamp: p.timestamp, value: p.value })) }; }, "Ctrl+C");
     oge((o._kilit ?? o.lock) ? "🔓 Kilidi aç" : "🔒 Kilitle", () => this.kilitle(h, id));
     oge(o.extendData.gizli ? "👁 Göster" : "🚫 Gizle", () => this.gizle(h, id));
@@ -530,7 +542,7 @@ export class CizimYoneticisi {
     sekmeler.push({ ad: "Görünürlük", ciz: k => {
       baslik(k, "Bu zaman dilimlerinde göster");
       const g = a.gorunurluk || {};
-      for (const [kod, etiket] of [["dakika", "Dakika"], ["saat", "Saat"], ["gun", "Gün"], ["hafta", "Hafta"], ["ay", "Ay"]])
+      for (const [kod, etiket] of [["saniye", "Saniye"], ["dakika", "Dakika"], ["saat", "Saat"], ["gun", "Gün"], ["hafta", "Hafta"], ["ay", "Ay"]])
         satir(k, "", onayKutusu(g[kod] ?? true, v => uygula({ gorunurluk: { ...(a.gorunurluk || {}), [kod]: v } }), etiket));
     } });
     let p;
@@ -550,10 +562,11 @@ export class CizimYoneticisi {
     o.points.forEach((pt, i) => {
       baslik(k, `${i + 1}. nokta`);
       const fiyat = sayiGir(+pt.value.toFixed(prec), v => this.noktaDegistir(h, id, i, { value: v }), { adim: Math.pow(10, -prec), genislik: 140 });
-      const d = new Date(pt.timestamp), iki = n => String(n).padStart(2, "0");
+      // Kutu, grafikte seçili saat dilimiyle (bilgisayarınkiyle değil) gösterilir ve okunur (K18)
+      const tz = ayarlar.deger("saatDilimi");
       const zaman = document.createElement("input"); zaman.type = "datetime-local"; zaman.className = "p-yazi"; zaman.style.width = "210px";
-      zaman.value = `${d.getFullYear()}-${iki(d.getMonth() + 1)}-${iki(d.getDate())}T${iki(d.getHours())}:${iki(d.getMinutes())}`;
-      zaman.onchange = () => { const t = new Date(zaman.value).getTime(); if (!isNaN(t)) this.noktaDegistir(h, id, i, { timestamp: t }); };
+      zaman.value = utcdenYerel(pt.timestamp, tz);
+      zaman.onchange = () => { const t = yereldenUtc(zaman.value, tz); if (!isNaN(t)) this.noktaDegistir(h, id, i, { timestamp: t }); };
       satir(k, "Fiyat", fiyat);
       satir(k, "Zaman", zaman);
     });
@@ -577,7 +590,7 @@ export class CizimYoneticisi {
     const s = this.sablonlar[ad] || {};
     if (Object.keys(s).length) { const h = document.createElement("div"); h.className = "baslik"; h.textContent = "Kayıtlı şablonlar"; m.appendChild(h); }
     for (const isim of Object.keys(s)) {
-      const o = this.menuOgesi(m, `${isim}<span class="sil" title="Şablonu sil">✕</span>`, () => uygula(kopya(s[isim])));
+      const o = this.menuOgesi(m, `${kacis(isim)}<span class="sil" title="Şablonu sil">✕</span>`, () => uygula(kopya(s[isim])));
       o.querySelector(".sil").onclick = e => { e.stopPropagation(); delete s[isim]; kayit.yaz({ cizimSablonlari: this.sablonlar }); o.remove(); };
     }
     document.body.appendChild(m);
@@ -618,7 +631,7 @@ export class CizimYoneticisi {
     for (const o of ol.slice().reverse()) {
       const t = ARAC[o.extendData.ad], d = document.createElement("div"); d.className = "nesne" + (this.secili?.id === o.id ? " secili" : "");
       const kilitli = o._kilit ?? o.lock;
-      d.innerHTML = `<span>${t.ikon}</span><span class="ad">${t.etiket}${o.extendData.ayar.yazi ? ` <span class="soluk">“${o.extendData.ayar.yazi.slice(0, 20)}”</span>` : ""}</span>
+      d.innerHTML = `<span>${t.ikon}</span><span class="ad">${t.etiket}${o.extendData.ayar.yazi ? ` <span class="soluk">“${kacis(o.extendData.ayar.yazi.slice(0, 20))}”</span>` : ""}</span>
         <button title="Göster/gizle">${o.extendData.gizli ? "🚫" : "👁"}</button><button title="Kilitle">${kilitli ? "🔒" : "🔓"}</button><button title="Kaldır">🗑</button>`;
       const [gz, kl, sl] = d.querySelectorAll("button");
       gz.onclick = e => { e.stopPropagation(); this.gizle(h, o.id); };

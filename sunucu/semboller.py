@@ -2,6 +2,8 @@
 import json, os, re
 from pathlib import Path
 
+from dosya import json_oku, json_yaz
+
 # İlk açılıştaki izleme listesi: (ekrandaki ad, kaynak, kaynaktaki kod, ondalık, açıklama, tür)
 VARSAYILAN = [
     ("BTCUSDT", "binance", "BTCUSDT", 2, "Bitcoin / TetherUS", "kripto"),
@@ -77,7 +79,8 @@ def _tercih(kod, ad):
     """Aynı enstrümanın birden fazla kodu varsa: adın kendisi, eki olmayan, eşdeğer listesinde önde olan, kısa olan."""
     c = cekirdek(kod)
     liste = ESDEGER.get(ad, [])
-    return (kod.upper() != ad, c != kod.upper(), liste.index(c) if c in liste else 99, len(kod), kod)
+    # XAUUSD.r çekirdeği XAUUSD: GOLD gibi eşdeğerden (hisse olabilir) önce gelir (L21)
+    return (kod.upper() != ad, c != ad, liste.index(c) if c in liste else 99, c != kod.upper(), len(kod), kod)
 
 
 def ad_dizini(isimler):
@@ -130,8 +133,8 @@ class Kayit:
         self.listeler = [{"id": "1", "ad": "İzleme listesi", "semboller": [s[0] for s in VARSAYILAN]}]
         self.secili = "1"
         self.bayraklar = {}
-        try:
-            v = json.loads(dosya.read_text(encoding="utf-8"))
+        v, self.uyari = json_oku(dosya, None)
+        if v is not None:
             self.tanimlar.update(v.get("tanimlar", {}))
             if v.get("listeler"):
                 self.listeler = v["listeler"]
@@ -139,8 +142,6 @@ class Kayit:
                 self.bayraklar = {r: l for r, l in v.get("bayraklar", {}).items() if r in BAYRAKLAR}
             elif "liste" in v:
                 self.listeler[0]["semboller"] = v["liste"]
-        except (FileNotFoundError, json.JSONDecodeError):
-            pass
         for l in self.listeler:
             l["semboller"] = [a for a in dict.fromkeys(l["semboller"]) if a in self.tanimlar]
         for r in self.bayraklar:
@@ -218,11 +219,7 @@ class Kayit:
                 "bayrak_renkleri": [{"id": r, "ad": ad, "renk": renk, "n": len(self.bayraklar.get(r, []))} for r, (ad, renk) in BAYRAKLAR.items()]}
 
     def kaydet(self):
-        self.dosya.parent.mkdir(exist_ok=True)
-        gecici = self.dosya.with_suffix(".tmp")
-        gecici.write_text(json.dumps({"listeler": self.listeler, "secili": self.secili, "bayraklar": self.bayraklar, "tanimlar": self.tanimlar},
-                                     ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(gecici, self.dosya)
+        json_yaz(self.dosya, {"listeler": self.listeler, "secili": self.secili, "bayraklar": self.bayraklar, "tanimlar": self.tanimlar}, indent=1)
 
     def ekle(self, t):
         if t["ad"] not in self.tanimlar:

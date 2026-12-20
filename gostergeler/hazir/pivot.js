@@ -14,15 +14,22 @@ export default {
   girdiler: { tip: girdi.secim("Traditional", ["Traditional", "Fibonacci", "Woodie", "Classic", "Camarilla"], "Tür"),
     donem: girdi.secim("auto", [["auto", "Otomatik"], ["gun", "Günlük"], ["hafta", "Haftalık"], ["ay", "Aylık"]], "Pivot zaman dilimi"),
     geri: girdi.sayi(15, "Geriye dönük pivot sayısı", { min: 1 }), etiket: girdi.onay(true, "Etiketleri göster"), fiyat: girdi.onay(true, "Fiyatları göster"), renk: girdi.renk("#FB8C00", "Renk") },
-  hesap({ g, mum, ciz, seans, tf, bicim }) {
+  async hesap({ g, mum, ciz, seans, tf, bicim, veri, sembol }) {
     const donem = g.donem !== "auto" ? g.donem : tf.ms <= 15 * 6e4 ? "gun" : tf.ms < 864e5 ? "hafta" : "ay";
     const bas = seans[donem], parcalar = [];
     for (let i = 0; i < mum.n; i++) {
       if (bas[i]) parcalar.push({ bas: i, H: -Infinity, L: Infinity, O: mum.open[i] });
       const p = parcalar.at(-1); p.H = Math.max(p.H, mum.high[i]); p.L = Math.min(p.L, mum.low[i]); p.C = mum.close[i]; p.son = i;
     }
-    for (let k = Math.max(1, parcalar.length - g.geri); k < parcalar.length; k++) {
-      const p = parcalar[k], onceki = parcalar[k - 1], sv = seviyeler(g.tip, onceki.H, onceki.L, onceki.C, p.O);
+    // Önceki dönemin yüksek/düşük/kapanışı üst zaman diliminin tam mumundan: 1dk grafikte 1000 mum 16,7 saat olduğu için
+    // "dün" yalnızca son saatlerinden hesaplanıyordu (R17). Alınamazsa yalnızca tam olan dönemler kullanılır.
+    let ust = null;
+    try { ust = await veri.sembol(sembol.ad, { gun: "1d", hafta: "1w", ay: "1M" }[donem]); } catch {}
+    for (let k = Math.max(ust ? 1 : 2, parcalar.length - g.geri); k < parcalar.length; k++) {
+      const p = parcalar[k], onceki = parcalar[k - 1];
+      const u = ust && [ust.high[p.bas], ust.low[p.bas], ust.close[p.bas]].every(Number.isFinite) && ust.time[p.bas] < mum.time[p.bas] ? { H: ust.high[p.bas], L: ust.low[p.bas], C: ust.close[p.bas] } : null;
+      if (!u && k < 2) continue;  // ilk (yarım olabilen) dönem önceki sayılmaz
+      const sv = seviyeler(g.tip, u ? u.H : onceki.H, u ? u.L : onceki.L, u ? u.C : onceki.C, p.O);
       const bitis = k === parcalar.length - 1 ? p.bas + Math.max(p.son - p.bas, onceki.son - onceki.bas) : p.son + 1;
       for (const ad of ADLAR) {
         if (sv[ad] == null) continue;

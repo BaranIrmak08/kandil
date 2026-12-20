@@ -30,6 +30,7 @@ class Akis:
         self.ilerleme = 0.0
         self.hata = None
         self.canli_bagli = False
+        self.son_kimlik = None    # canlı akıştan alınan son işlem kimliği: bağlantı kopunca boşluk buradan doldurulur
         self.son_erisim = time.time()
         self._hazir = asyncio.Event()
         self._gecmis_gorev = None
@@ -42,6 +43,10 @@ class Akis:
             try:
                 async with self.oturum.ws_connect(url, heartbeat=30) as ws:
                     self.canli_bagli = True
+                    self.hata = None  # yeniden bağlandı: eski hata kalmasın
+                    if self.son_kimlik is not None:
+                        # Kopukken (Binance 24 saatte bir keser, ağ, uyku) gelen işlemler REST'ten doldurulur (L12)
+                        asyncio.create_task(self._bosluk_doldur(self.son_kimlik + 1))
                     if self.sinir is None:
                         # Bağlandıktan SONRA son işlem kimliğini al: aradaki işlemler zaten canlı akıştan gelir
                         son = await self._getir({"symbol": self.kod, "limit": 1})
@@ -51,12 +56,30 @@ class Akis:
                         d = json.loads(msg.data)
                         if d.get("e") == "aggTrade" and d["a"] >= self.sinir:
                             self.yeni.append((d["a"], d["T"], float(d["p"]), float(d["q"]), 0 if d["m"] else 1))
+                            self.son_kimlik = d["a"]
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 self.hata = f"canlı akış: {e}"
             self.canli_bagli = False
             await asyncio.sleep(3)
+
+    async def _bosluk_doldur(self, bas):
+        """bas kimliğinden ileri, canlı akışın yeniden başladığı yere kadar işlemleri indirir (en çok 200 istek)."""
+        try:
+            for _ in range(200):
+                v = await self._getir({"symbol": self.kod, "fromId": bas, "limit": 1000})
+                if not v:
+                    return
+                self.gecmis_parcalar.append([np.array([x["a"] for x in v], np.int64), np.array([x["T"] for x in v], np.int64),
+                                             np.array([float(x["p"]) for x in v]), np.array([float(x["q"]) for x in v]),
+                                             np.array([0 if x["m"] else 1 for x in v], np.int8)])
+                bas = v[-1]["a"] + 1
+                canli_ilk = min((x[0] for x in self.yeni), default=None)
+                if len(v) < 1000 or (canli_ilk is not None and bas >= canli_ilk):
+                    return  # canlı akışa ulaşıldı (tekrar edenleri _birlestir atar)
+        except Exception as e:
+            self.hata = f"kopukluk doldurulamadı: {e}"
 
     # ---------- Geçmiş ----------
     async def _getir(self, params):
@@ -111,6 +134,7 @@ class Akis:
             self.ilerleme = 1.0
         except Exception as e:
             self.hata = f"geçmiş indirilemedi: {e}"
+            self.hedef_bas = None  # sonraki istekte yeniden denensin; tarayıcı "tam alındı" sanmasın (L13)
         finally:
             self.yukleniyor = False
 

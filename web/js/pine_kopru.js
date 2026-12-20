@@ -1,6 +1,6 @@
 // Pine köprüsü: .pine dosyalarını bizim gösterge sistemine bağlar.
 // Hesap pine_isci.js'de (PineTS) yapılır; buradaki kod sonucu ciz.* komutlarına çevirir.
-import { girdi } from "./gosterge_api.js";
+import { girdi, tekrarSiniri } from "./gosterge_api.js";
 import { TF } from "./yardim.js";
 
 let isci = null, sayac = 0;
@@ -13,7 +13,14 @@ function iste(mesaj, sure = 120000) {
   }
   const id = ++sayac;
   return new Promise((coz, red) => {
-    const z = setTimeout(() => { bekleyen.delete(id); red(new Error(`Pine hesabı ${Math.round(sure / 1000)} saniyede bitmedi`)); }, sure);
+    const z = setTimeout(() => {
+      // Yavaş kod işçiyi meşgul tutmaya devam ediyor, arkasındaki bütün Pine göstergeleri kilitleniyordu: işçi durdurulur,
+      // bekleyenler reddedilir (bir sonraki hesapta yeni işçiyle yeniden denenir) (R7)
+      isci?.terminate(); isci = null;
+      for (const [k, b] of bekleyen) { clearTimeout(b.z); if (k !== id) b.red(new Error("Pine çalıştırıcısı yeniden başlatıldı")); }
+      bekleyen.clear();
+      red(new Error(`Pine hesabı ${Math.round(sure / 1000)} saniyede bitmedi; çalıştırıcı durduruldu`));
+    }, sure);
     bekleyen.set(id, { coz, red, z }); isci.postMessage({ ...mesaj, id });
   });
 }
@@ -61,6 +68,7 @@ function pineGirdileri(t, g) {
   for (const [id, d] of Object.entries(t.girdiler)) {
     let v = g["_" + id] ?? d.v;
     if (d.tip === "renk") v = pineRengine(v);
+    else if (d.tip === "secim" && ["int", "float", "price"].includes(d.pine?.type) && typeof v === "string" && v.trim() !== "" && !Number.isNaN(+v)) v = +v;  // seçim kutusu metin veriyordu (R13)
     else if (d.tip === "zaman") v = v ? bizdenPine(v) : "";
     else if (d.tip === "sembol" && v && d.pine?.defval && String(d.pine.defval).includes(":") && !String(v).includes(":")) v = String(d.pine.defval).split(":")[0] + ":" + v;
     o[id] = v;
@@ -74,6 +82,8 @@ export async function pineTanimi(yol, kod) {
   const t = {
     ad: b.baslik, kisa: b.kisa, panel: b.overlay ? "ana" : "alt", kategori: yol.startsWith("benim/") ? "benim" : "diger", hassasiyet: b.overlay ? "fiyat" : 2,
     pine: true, kod, strateji: b.strateji, girdiler: girdileriCevir(b.girdiler || []),
+    pineAlarmlar: [...new Set([...(/\balert\s*\(/.test(kod.replace(/alertcondition/g, "")) ? ["alert()"] : []),
+      ...[...kod.matchAll(/alertcondition\s*\([^)]*?title\s*=\s*["']([^"']+)["']/g)].map(x => x[1])])],
     hesap: bg => pineHesap(t, bg),
   };
   return t;
@@ -86,11 +96,12 @@ async function pineHesap(t, b) {
   let d = durumlar.get(orn); if (!d) { d = {}; durumlar.set(orn, d); }
   const girdiler = pineGirdileri(t, b.g);
   const yapi = JSON.stringify([t.kod.length, t.kod.slice(0, 200), girdiler, b.sembol.ad, b.tf.kod, n, m.time[0], m.time[n - 1]]);
+  const benimYapi = yapi;
   const calistir = () => {
     const mumlar = Array.from({ length: n }, (_, i) => ({ openTime: m.time[i], open: m.open[i], high: m.high[i], low: m.low[i], close: m.close[i], volume: m.volume[i], closeTime: m.time[i] + (b.tf.ms || 6e4), quoteAssetVolume: 0, numberOfTrades: 0, takerBuyBaseAssetVolume: 0, takerBuyQuoteAssetVolume: 0, ignore: 0 }));
-    const is = iste({ tip: "calistir", kod: t.kod, girdi: girdiler, mumlar, sembol: b.sembol, tf: b.tf.kod, pineTf: bizdenPine(b.tf.kod), sinir: orn.h.tekrar ? m.time[n - 1] + (b.tf.ms || 6e4) : null, saatDilimi: Intl.DateTimeFormat().resolvedOptions().timeZone })
-      .then(s => { d.sonuc = s; d.hata = null; d.sure = s.sure; return s; }, e => { d.hata = e; throw e; })
-      .finally(() => { d.calisiyor = null; d.son = Date.now(); });
+    const is = iste({ tip: "calistir", kod: t.kod, girdi: girdiler, mumlar, sembol: b.sembol, tf: b.tf.kod, pineTf: bizdenPine(b.tf.kod), sinir: orn.h.tekrar ? tekrarSiniri(orn.h, m.time[n - 1]) : null, saatDilimi: Intl.DateTimeFormat().resolvedOptions().timeZone })
+      .then(s => { if (d.calisanYapi === benimYapi) { d.sonuc = s; d.hata = null; d.sure = s.sure; } return s; }, e => { if (d.calisanYapi === benimYapi) d.hata = e; throw e; })  // geç gelen eski sonuç yok sayılır (R6)
+      .finally(() => { if (d.calisiyor === is) d.calisiyor = null; d.son = Date.now(); });
     d.calisiyor = is; d.calisanYapi = yapi;
     return is;
   };
@@ -130,7 +141,9 @@ function cevir(s, b, orn) {
     if (anahtar.startsWith("__")) continue;
     const o = p.options || {}, st = o.style || "style_line", ad = p.title || anahtar, satirlar = hiza(p.data);
     const degerler = satirlar.map(x => (x ? x.value : null));
-    const renkler = satirlar.map(x => renkCoz(x?.options?.color !== undefined ? x.options.color : o.color));
+    // color=na: o çubukta çizgi yok (saydam). Mavi yalnızca hiç renk verilmediğinde (R14)
+    const naRenk = r => r === null || r === "na" || (typeof r === "number" && Number.isNaN(r));
+    const renkler = satirlar.map(x => { const verildi = x?.options && "color" in x.options; const r = verildi ? x.options.color : o.color; return (verildi || "color" in o) && naRenk(r) ? "rgba(0,0,0,0)" : renkCoz(r); });
     const gizli = o.display === "none";
     if (st === "fill") { dolgular.push({ p, ad, renkler }); continue; }
     if (st === "hline") { tutamaclar[anahtar] = ciz.yatay(sayiCoz(degerler.find(v => v != null)), { ad, renk: renkCoz(o.color) || "#787B86", kalinlik: o.linewidth || 1, cizgiStil: CIZGI_STIL[o.linestyle] || "kesik" }); continue; }
@@ -206,7 +219,9 @@ function cevir(s, b, orn) {
   const son = n - 1;
   for (const a of s.alerts || []) {
     const mesaj = a.message ?? a.msg ?? a.text ?? String(a);
-    ciz.alarm(Array.from({ length: n }, (_, i) => i === son), mesaj);
+    // Anahtar mesaj metni olunca fiyat içeren alert() hiç kurulamıyordu: alertcondition başlığı ya da tek "alert()" anahtarı (R23)
+    const anahtar = a.title ? String(a.title) : "alert()";
+    ciz.alarm(Array.from({ length: n }, (_, i) => i === son), mesaj, { anahtar });
   }
   // Strateji: işlem sayısı tabloda
   if (b.orn && s.uyarilar?.length) orn.uyarilar = s.uyarilar;

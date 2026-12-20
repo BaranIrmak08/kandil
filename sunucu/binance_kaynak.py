@@ -39,6 +39,8 @@ async def katalog(oturum, piyasa="spot"):
     """İşlem gören bütün semboller: (kod, açıklama, ondalık). Vadelide yalnızca sürekli (perpetual) sözleşmeler."""
     p = {"permissions": "SPOT"} if piyasa == "spot" else {}
     async with oturum.get(PIYASA[piyasa]["rest"] + "/exchangeInfo", params=p) as r:
+        if r.status != 200:  # 418/429/451: boş liste sayılıp 1 saat önbelleğe giriyordu (L27)
+            raise RuntimeError(f"Binance exchangeInfo HTTP {r.status}")
         v = await r.json()
     out = []
     for s in v.get("symbols", []):
@@ -58,10 +60,14 @@ async def canli(oturum, kodlar, gonder, piyasa="spot"):
     a = PIYASA[piyasa]
     islem = [f"{k.lower()}@aggTrade" for k in kodlar]
     kitap = [f"{k.lower()}@bookTicker" for k in kodlar]
+    # Bağlantı başına akış sınırı var (vadeli 200, spot 1024) ve uzun adres reddedilebilir: akışlar 100'lük bağlantılara
+    # bölünür; yoksa sınır aşılınca bağlantı sonsuz yeniden denemeye girip o piyasanın bütün fiyatları duruyordu (L24)
+    parca = lambda liste: [liste[i:i + 100] for i in range(0, len(liste), 100)]
     if a["ws_islem"] == a["ws_kitap"]:
-        await _akis(oturum, a["ws_islem"], islem + kitap, gonder, piyasa)
+        isler = [(a["ws_islem"], p) for p in parca(islem + kitap)]
     else:
-        await asyncio.gather(_akis(oturum, a["ws_islem"], islem, gonder, piyasa), _akis(oturum, a["ws_kitap"], kitap, gonder, piyasa))
+        isler = [(a["ws_islem"], p) for p in parca(islem)] + [(a["ws_kitap"], p) for p in parca(kitap)]
+    await asyncio.gather(*[_akis(oturum, taban, p, gonder, piyasa) for taban, p in isler])
 
 
 async def _akis(oturum, taban, akislar, gonder, piyasa):

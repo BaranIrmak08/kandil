@@ -3,7 +3,7 @@
 Yalnızca terminalin penceresiyle ilgilenir: gizler, gösterir, düzgünce kapatır (WM_CLOSE, kullanıcının
 çarpıya basması gibi). Zorla sonlandırma YOK: kapanmazsa açık bırakılır.
 """
-import ctypes, subprocess, time
+import ctypes, os, subprocess, time
 from ctypes import wintypes
 import psutil
 
@@ -76,8 +76,24 @@ def gizli_baslat(yol, bekle=30):
 
 
 def gizli_mi(pid):
+    """True: ana pencere var ve gizli; False: görünür; None: pencere yok (açılıyor, kendini güncelliyor) — bilinmiyor.
+    Pencere yokken False dönmesi terminali "kullanıcı gösterdi" sanıp sahipsiz bırakıyordu (L20)."""
     w = ana_pencere(pid)
-    return w is not None and not w[3]
+    return None if w is None else not w[3]
+
+
+def ayni_yol(a, b):
+    try:
+        return bool(a and b) and os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+    except (TypeError, ValueError):
+        return False
+
+
+def baslangic(pid):
+    try:
+        return psutil.Process(pid).create_time()
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return 0.0
 
 
 def goster(pid):

@@ -86,7 +86,7 @@ export default {
         const icinde = gece ? dk >= bas || dk < bit : dk >= bas && dk < bit;
         if (!icinde) { acik = null; continue; }
         const kimlik = gece && dk < bit ? gun - 1 : gun; // gece yarısını geçen seans başladığı güne sayılır
-        const haftaGunu = (((kimlik + 4) % 7) + 7) % 7; // 0 = pazar
+        const haftaGunu = ((((gece ? kimlik + 1 : kimlik) + 4) % 7) + 7) % 7; // 0 = pazar; gece seansında bitiş günü sayılır (R24)
         if (g.haftaSonu && (haftaGunu === 0 || haftaGunu === 6)) { acik = null; continue; }
         if (!acik || acik.kimlik !== kimlik) { acik = { ...stil, kimlik, sol: i, sag: i, H: mum.high[i], L: mum.low[i], O: mum.open[i] }; kutular.push(acik); }
         else { acik.sag = i; acik.H = Math.max(acik.H, mum.high[i]); acik.L = Math.min(acik.L, mum.low[i]); }

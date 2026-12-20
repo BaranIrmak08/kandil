@@ -68,7 +68,11 @@ def sinif_bul(kaynak, tur, ad):
         return "hisse"
     if tur == "emtia":
         return "metal" if str(ad).upper().startswith(METALLER) else "enerji"
-    return "forex"
+    # Türü bilinmeyen: yalnızca altı harfli parite adı (EURUSD, USDJPY.r) forex; gerisi endeks gibi (1:50) sayılır (K29)
+    import re
+    if str(ad).upper().startswith(METALLER):
+        return "metal"
+    return "forex" if re.match(r"^[A-Z]{6}(\W|$|[a-z])", str(ad)) else "endeks"
 
 
 def maliyet_tamamla(m):
@@ -94,6 +98,15 @@ def maliyet_tamamla(m):
 SABIT_PARALAR = {"USD", "USDT", "USDC", "BUSD", "FDUSD"}  # birbirine 1:1 sayılır
 
 
+def forex_kisayolu(hesap, spec):
+    """USDJPY gibi: hesap parası paritenin ana tarafı, kâr karşı tarafta. K/Z o anki (çıkış) fiyatıyla çevrilir. Yalnızca
+    forex hesap modunda (MT5 0/5; mod yoksa sınıf forex): JPY kârlı bir endeks CFD'sinde K/Z fiyata bölünüp katlarca
+    küçük çıkıyordu (K22)."""
+    mod = spec.get("hesapModu")
+    forex = mod in (0, 5) if mod is not None else (spec.get("sinif") or "forex") == "forex"
+    return forex and spec.get("marjinPara") == hesap["para"] and spec["karPara"] != hesap["para"]
+
+
 def _hesap_baglaminda(nereden):
     """Genel işlevi, ilgili hesap bir tekrar hesabıysa onun saatinde ve kapsamında çalıştırır.
     nereden: 'hesap' (ilk bağımsız değişken hesap kimliği) ya da 'nesne' (emir / pozisyon / işlem kimliği)."""
@@ -109,6 +122,22 @@ def _hesap_baglaminda(nereden):
 
 class Hata(Exception):
     """Kullanıcıya gösterilecek, Türkçe açıklamalı hata."""
+
+
+class Eksik(Hata):
+    """Kur ya da fiyat henüz yok (açılışın ilk saniyeleri, MT5 kopuk). Geçicidir: bekleyen emir iptal edilmez,
+    sonraki fiyatta yeniden denenir (K2); o tikte yalnızca ilgili emir / pozisyon atlanır (K1, K3)."""
+
+
+def sabit_mi(para):
+    return para in SABIT_PARALAR
+
+
+def kur_cifti(para, hedef):
+    """Kur için gereken (para, hedef) çifti; USDT, USDC gibi sabit paralar USD sayılır (K15). 1:1 ise None."""
+    para = "USD" if sabit_mi(para) else para
+    hedef = "USD" if sabit_mi(hedef) else hedef
+    return None if para == hedef else (para, hedef)
 
 
 def _id():
@@ -134,7 +163,12 @@ class Motor:
         self._mc = set()  # marjin çağrısı uyarısı verilmiş hesaplar (seviye düzelince silinir)
         # Çevrimdışı telafi: geçici fiyat ve zaman; telafi bitene kadar canlı fiyat işlenmez
         self._gecici, self._gecici_zaman, self._telafi = {}, None, False
+        self._telafi_semboller = set()  # telafide mumu oynatılan semboller: fiyatları yalnızca mumlardan (K8)
+        self._adimda = False             # telafi adımı işleniyor (adımlar arasında gelen canlı fiyat işlenmez)
+        self._telafi_is = None           # parçalı telafinin kalan işi (K9)
         self.telafi_bekliyor = False
+        self.telafi_bekleyen = set()     # akışı kesilip sonradan telafi edilecek semboller: canlı fiyatları işlenmez (K13)
+        self.nabiz_donuk = False         # telafi yarıda kaldı: bir sonraki açılış aynı yerden yeniden denesin (K1)
         self._kapsam = None  # None: canlı hesaplar; hesap kimliği: yalnızca o tekrar hesabı
 
     @staticmethod
@@ -207,7 +241,7 @@ class Motor:
     # ---------- Nabız (en son canlı olunan an) ----------
     def nabiz(self, ms=None):
         """Sunucu açıkken birkaç saniyede bir: bir sonraki açılışta buradan bugüne telafi yapılır."""
-        if self.telafi_bekliyor or self._telafi:
+        if self.telafi_bekliyor or self._telafi or self.nabiz_donuk:
             return
         self.db.execute("INSERT OR REPLACE INTO ayar (k, v) VALUES ('sonCanli', ?)", (str(int(ms or self._simdi())),))
         self.db.commit()
@@ -259,6 +293,8 @@ class Motor:
             h["stopOut"] = float(h.get("stopOut", 50))
         except (TypeError, ValueError):
             raise Hata("Hesap ayarlarında sayı olması gereken bir alan geçersiz")
+        if not all(math.isfinite(h[k]) for k in ("baslangic", "marjinCagri", "stopOut")):
+            raise Hata("Hesap ayarlarında sonsuz ya da tanımsız sayı olamaz")
         h.pop("kaldirac", None)
         h["swap"] = bool(h.get("swap", True))
         h["telafiYolu"] = h.get("telafiYolu") or "kotumser"
@@ -291,8 +327,14 @@ class Motor:
         """Bütün emirler, pozisyonlar ve geçmiş silinir, bakiye başlangıca döner."""
         h = self._hesap(kimlik)
         if baslangic is not None:
-            h["baslangic"] = float(baslangic)
-            self._hesap_dogrula(h)
+            try:
+                deger = float(baslangic)
+            except (TypeError, ValueError):
+                raise Hata("Başlangıç bakiyesi sayı olmalı")
+            if not math.isfinite(deger) or deger <= 0:
+                raise Hata("Başlangıç bakiyesi sıfırdan büyük bir sayı olmalı")
+            self._hesap_dogrula({**h, "baslangic": deger})  # önce kopyada doğrula, sonra ata (K5)
+            h["baslangic"] = deger
         for tablo in ("emir", "pozisyon", "islem", "hareket", "varlik"):
             self.db.execute(f"DELETE FROM {tablo} WHERE hesap=?", (kimlik,))
         self.emirler = {k: v for k, v in self.emirler.items() if v["hesap"] != kimlik}
@@ -345,6 +387,8 @@ class Motor:
         """Hesabın maliyet ayarlarıyla (bid, ask): gerçek spread + ek puan, en az spread yüzdesinin altına inmez."""
         if self._tekrar_mi(hesap):
             f = hesap["tekrar"]["fiyat"].get(sembol)
+        elif self._telafi and sembol in self._telafi_semboller:
+            f = self._gecici.get(sembol)  # henüz mumu gelmemişse fiyat yok; bugünün canlı fiyatı geleceği gösterirdi (K8)
         else:
             f = self._gecici.get(sembol) or self.piyasa.fiyat(sembol)
         if not f or f[0] is None or f[1] is None:
@@ -367,12 +411,28 @@ class Motor:
         return yb, ya
 
     def kur(self, para, hedef):
-        if para == hedef or (para in SABIT_PARALAR and hedef in SABIT_PARALAR):
+        cift = kur_cifti(para, hedef)
+        if cift is None:
             return 1.0
-        k = self.piyasa.kur(para, hedef)
+        k = self._tekrar_kuru(*cift) if self._kapsam is not None else None
+        k = k or self.piyasa.kur(*cift)
         if not k:
-            raise Hata(f"{para} → {hedef} kuru bulunamadı")
+            raise Eksik(f"{para} → {hedef} kuru bulunamadı")
         return k
+
+    def _tekrar_kuru(self, para, hedef):
+        """Tekrar hesabında çapraz kur, tekrarın o anki kendi fiyatlarından (paritenin kendisi ya da tersi). 2021 tekrarı
+        bugünün kuruyla çevrilmesin (K7). Bulunamazsa None (canlı kura düşülür)."""
+        h = self.hesaplar.get(self._kapsam)
+        for ad, f in ((h or {}).get("tekrar") or {}).get("fiyat", {}).items():
+            if not f or not f[0] or not f[1]:
+                continue
+            u = str(ad).upper()
+            if u.startswith(para + hedef):
+                return (f[0] + f[1]) / 2
+            if u.startswith(hedef + para):
+                return 2 / (f[0] + f[1])
+        return None
 
     def _komisyon(self, hesap, spec, miktar, fiyat, yapici=False):
         """Bir yönün (açılış ya da kapanış) komisyonu, hesap para biriminde. Prop firm'ler yapıcı/alıcı ayırmaz."""
@@ -389,7 +449,7 @@ class Motor:
         spec = p["spec"]
         ham = (cikis - p["giris"]) * yon * miktar * spec["sozlesme"]
         # USDJPY gibi paritede hesap parası ana taraf, kâr karşı tarafta: MT5 kapanış fiyatının kendisiyle çevirir
-        if spec.get("marjinPara") == hesap["para"] and spec["karPara"] != hesap["para"] and cikis:
+        if forex_kisayolu(hesap, spec) and cikis:
             return ham / cikis
         return ham * self.kur(spec["karPara"], hesap["para"])
 
@@ -405,13 +465,15 @@ class Motor:
         deger = self._birim(hesap, spec, orta)
         kaldirac = self.maliyet(hesap, spec)["kaldirac"]
         marjin = self._marjin(hesap, {"spec": spec, "sembol": sembol, "miktar": 1.0}, orta)
-        return {"deger": deger, "komisyonLot": self._komisyon(hesap, spec, 1.0, orta), "marjinLot": marjin, "kaldirac": kaldirac,
+        # karTabanli: USDJPY gibi paritede K/Z çıkış fiyatıyla çevrilir: (çıkış − giriş) × sözleşme ÷ çıkış (P21)
+        kar_tabanli = forex_kisayolu(hesap, spec)
+        return {"deger": deger, "karTabanli": kar_tabanli, "sozlesme": spec["sozlesme"], "komisyonLot": self._komisyon(hesap, spec, 1.0, orta), "marjinLot": marjin, "kaldirac": kaldirac,
                 "bid": f[0], "ask": f[1], "para": hesap["para"], "serbest": round(self._hesap_durumu(hesap)["serbest"], 2)}
 
     # ---------- Marjin ----------
     def _birim(self, hesap, spec, fiyat):
         """1 lotta 1,0 fiyat değişiminin hesap parası karşılığı (o fiyatta)."""
-        if spec.get("marjinPara") == hesap["para"] and spec["karPara"] != hesap["para"] and fiyat:
+        if forex_kisayolu(hesap, spec) and fiyat:
             return spec["sozlesme"] / fiyat
         return spec["sozlesme"] * self.kur(spec["karPara"], hesap["para"])
 
@@ -438,7 +500,7 @@ class Motor:
                 k = fiyat  # EURUSD gibi: ana paranın hesap parası karşılığı paritenin kendisi
             return taban * k
         tutar = miktar * spec["sozlesme"] * fiyat / kaldirac
-        if spec.get("marjinPara") == hesap["para"] and spec["karPara"] != hesap["para"]:
+        if forex_kisayolu(hesap, spec):
             return tutar / fiyat
         return tutar * self.kur(spec["karPara"], hesap["para"])
 
@@ -452,6 +514,11 @@ class Motor:
                 continue
             d = {"kar": None, "fiyat": None, "swap": round(p.get("swap", 0.0), 2), "marjin": None, "likidasyon": None}
             f = self.fiyat(hesap, p["sembol"], p["spec"])
+            if not f and p.get("sonFiyat") and not (self._telafi and p["sembol"] in self._telafi_semboller):
+                # Fiyat şu an yok (hafta sonu, MT5 kopuk): son bilinen fiyatla sayılır. Yoksa fiyatsız pozisyonun marjini
+                # sayılmıyor, serbest marjin büyük görünüyor ve bütün hesapta stop out kapanıyordu (K23)
+                f = tuple(p["sonFiyat"])
+                d["bayat"] = True
             if f and kayma and p["sembol"] == kayma[0]:
                 f = (f[0] + kayma[1], f[1] + kayma[1])
             if f:
@@ -526,7 +593,7 @@ class Motor:
             return 0.0
         m = self._marjin(hesap, e, fiyat, miktar)
         if m is None:
-            raise Hata("Marjin hesaplanamadı (fiyat yok)")
+            raise Eksik("Marjin hesaplanamadı (fiyat yok)")
         return m
 
     def _marjin_denetle(self, hesap):
@@ -769,14 +836,14 @@ class Motor:
              "giris": fiyat, "acilis": simdi, "sl": e.get("sl"), "tp": e.get("tp"), "komisyonAcik": kom, "swap": 0.0,
              "swapGunu": gun(simdi) if gun else None, "sonFonlama": simdi, "takip": e.get("takip"), "tplar": list(e.get("tplar") or []),
              "not": e.get("not", ""), "etiket": e.get("etiket", ""), "emirTuru": e.get("tur", "piyasa")}
-        if self._telafi:
+        if self._adimda:
             p["cevrimdisi"] = True
-        self._ilk_risk(hesap, p)
         self.pozisyonlar[p["id"]] = p
         if p.get("takip"):  # takip eden stop açılışta hemen çalışır (başlama seviyesi yoksa ilk zarar kes konur)
             f = self.fiyat(hesap, p["sembol"], p["spec"])
             if f:
                 self._takip_guncelle(p, f[0] if p["yon"] == "al" else f[1])
+        self._ilk_risk(hesap, p)  # takibin koyduğu ilk zarar kes de ilk risk sayılır (K25)
         self._yaz("pozisyon", p, hesap=hesap["id"])
         self._bakiye(hesap, -kom, "komisyon", f"{self._ad(p)} komisyonu", simdi)
         return olaylar + [{"tip": "doldu", "hesap": hesap["id"], "mesaj": f"{self._ad(p)} açıldı: {fiyat}", "pozisyon": p}]
@@ -785,6 +852,9 @@ class Motor:
         """Pozisyonun ilk riski (zarar kes ilk konduğunda, hesap parasıyla); R = net ÷ risk. Sonradan zarar kes
         değişse de ilk risk kalır (başa baş, takip eden stop R'yi bozmasın)."""
         if p.get("ilkRisk") or p.get("sl") is None:
+            return
+        # Sonradan eklenen zarar kes girişte ya da kâr tarafındaysa ilk risk yazılmaz; yoksa R şişiyordu (K25)
+        if (p["sl"] >= p["giris"]) if p["yon"] == "al" else (p["sl"] <= p["giris"]):
             return
         try:
             r = abs(p["giris"] - p["sl"]) * p.get("ilkMiktar", p["miktar"]) * self._birim(hesap, p["spec"], p["giris"])
@@ -812,7 +882,7 @@ class Motor:
                  "giris": p["giris"], "cikis": fiyat, "acilis": p["acilis"], "kapanis": simdi, "kar": round(kar, 6),
                  "komisyon": round(kom_acik + kom_kapanis, 6), "swap": round(swap, 6), "net": round(kar - kom_acik - kom_kapanis + swap, 6),
                  "neden": neden, "sl": p.get("sl"), "tp": p.get("tp"), "not": p.get("not", ""), "etiket": p.get("etiket", "")}
-        if self._telafi:
+        if self._adimda:
             islem["cevrimdisi"] = True
         if p.get("ilkRisk"):
             pay = p["ilkRisk"] * miktar / (p.get("ilkMiktar") or p["miktar"])
@@ -946,6 +1016,18 @@ class Motor:
         if not p:
             raise Hata("Pozisyon bulunamadı (kapanmış olabilir)")
         bilgi = (p["hesap"], p["sembol"], p["spec"], "sat" if p["yon"] == "al" else "al", p["miktar"], p.get("not", ""), p.get("etiket", ""))
+        hesap = self._hesap(p["hesap"])
+        f = self.fiyat(hesap, p["sembol"], p["spec"])
+        if not f:
+            raise Hata(f"{p['sembol']} için canlı fiyat yok, pozisyon şu an çevrilemez")
+        # Kapandıktan sonra ters emre marjin yetecek mi? Yetmezse pozisyon yarıda kapanıp kalmasın (K10)
+        orta = (f[0] + f[1]) / 2
+        d = self._hesap_durumu(hesap)
+        mevcut = d["pozisyonlar"].get(p["id"], {}).get("marjin") or 0.0
+        gereken = self._marjin(hesap, {"spec": p["spec"], "sembol": p["sembol"], "miktar": p["miktar"]}, orta)
+        kom = self._komisyon(hesap, p["spec"], p["miktar"], orta)
+        if gereken is not None and gereken > d["serbest"] + mevcut - kom + 1e-9:
+            raise Hata(f"Ters çevirmeye marjin yetmiyor: gereken {gereken:.2f} {hesap['para']}, kapanıştan sonra serbest {d['serbest'] + mevcut - kom:.2f}. Pozisyon kapatılmadı")
         olaylar = self.pozisyon_kapat(kimlik, neden="ters çevir")
         _, ol2 = self.emir_ver(bilgi[0], bilgi[1], bilgi[2], bilgi[3], "piyasa", bilgi[4], notu=bilgi[5], etiket=bilgi[6])
         return olaylar + ol2
@@ -971,91 +1053,128 @@ class Motor:
 
     def fiyat_geldi(self, sembol, surekli=None):
         """surekli: (önceki ham bid, ask). Verilirse fiyat oradan buraya kesintisiz geçmiştir (telafide mum içi yol):
-        aradaki seviyeler (limit, stop, zarar kes, kâr al) tam seviyelerinden dolar. Verilmezse boşluk kuralı geçerli."""
-        if self._kapsam is None and ((self.telafi_bekliyor and not self._telafi) or sembol not in self.izlenen()):
+        aradaki seviyeler (limit, stop, zarar kes, kâr al) tam seviyelerinden dolar. Verilmezse boşluk kuralı geçerli.
+        Kur ya da fiyat eksikliği (Eksik) yalnızca o emri / pozisyonu o tikte atlatır; diğerleri ve öbür hesaplar işlenir (K1, K3)."""
+        if self._kapsam is None and not self._adimda and (self.telafi_bekliyor or sembol in self.telafi_bekleyen or sembol not in self.izlenen()):
             return []
         olaylar, hesaplar = [], set()
+        simdi = self._simdi()
+        gecmis_an = self._gecici_zaman is not None  # telafi ya da tekrar: yol noktaları geçmiş zamanlı
         for e in [e for e in self.emirler.values() if e["sembol"] == sembol and self._kapsamda(e)]:
+            if e["id"] not in self.emirler:
+                continue
+            # Mum yolunun emir konmadan önceki noktaları o emri doldurmaz (K12)
+            if gecmis_an and e.get("zaman") and simdi < e["zaman"]:
+                continue
+            # Süresi dolmuş emir dolmaz; zaman_gecti iptal eder (K28)
+            if e.get("bitis") and simdi >= e["bitis"]:
+                continue
             hesap = self.hesaplar.get(e["hesap"])
-            f = hesap and self.fiyat(hesap, sembol, e["spec"])
-            if not f:
-                continue
-            bid, ask = f
-            al = e["yon"] == "al"
-            ref = ask if al else bid
-            onceki = self._ayarla(hesap, e["spec"], *surekli) if surekli else None
-            oref = None if onceki is None else (onceki[1] if al else onceki[0])
-            if e["tur"] == "limit":
-                tetik = ref <= e["fiyat"] if al else ref >= e["fiyat"]
-            else:
-                tetik = ref >= e["fiyat"] if al else ref <= e["fiyat"]
-            if not tetik:
-                continue
-            if e["tur"] == "stoplimit":  # stop tetiklendi: aynı emir limit emre dönüşür (MT5'teki gibi)
-                e["tur"], e["fiyat"] = "limit", e.pop("limitFiyat")
-                e["tetiklendi"] = self._simdi()
-                self._yaz("emir", e, hesap=e["hesap"])
-                olaylar.append({"tip": "emir", "hesap": e["hesap"], "mesaj": f"{self._ad(e)} stop tetiklendi, limit emir kondu: {e['fiyat']}"})
-                continue
-            # Limit: boşlukla atlanmışsa daha iyi olan anlık fiyat; stop: anlık fiyat + kayma (daha kötü olabilir).
-            # Fiyat seviyenin üstünden kesintisiz geçtiyse (telafi) tam seviyeden.
-            gecti = oref is not None and ((oref > e["fiyat"]) if (al == (e["tur"] == "limit")) else (oref < e["fiyat"]))
-            if e["tur"] == "limit":
-                dolum = e["fiyat"] if gecti else (min(ref, e["fiyat"]) if al else max(ref, e["fiyat"]))
-            else:
-                dolum = self._kaymali(hesap, e["spec"], e["fiyat"] if gecti else ref, e["yon"])
             try:
-                self._marjin_yeter_mi(hesap, self._ek_marjin(hesap, e, (bid + ask) / 2))
-            except Hata as h:
-                self.emirler.pop(e["id"], None)
-                self._sil("emir", e["id"])
-                olaylar.append({"tip": "iptal", "hesap": e["hesap"], "mesaj": f"{self._ad(e)} dolamadı ve iptal edildi: {h}"})
-                continue
-            self.emirler.pop(e["id"], None)
-            self._sil("emir", e["id"])
-            olaylar += self._doldur(hesap, e, dolum, yapici=e["tur"] == "limit")
-            hesaplar.add(hesap["id"])
+                olaylar += self._emir_isle(hesap, e, sembol, surekli, hesaplar)
+            except Eksik:
+                continue  # kur / fiyat yok: emir bekler, sonraki fiyatta yeniden denenir (K2)
         for p in [p for p in self.pozisyonlar.values() if p["sembol"] == sembol and self._kapsamda(p)]:
-            hesap = self.hesaplar.get(p["hesap"])
-            f = hesap and self.fiyat(hesap, sembol, p["spec"])
-            if not f:
-                continue
-            hesaplar.add(hesap["id"])
-            uzun = p["yon"] == "al"
-            cikis = f[0] if uzun else f[1]
-            oc = None
-            if surekli:
-                o2 = self._ayarla(hesap, p["spec"], *surekli)
-                oc = o2[0] if uzun else o2[1]
-            # Kesintisiz geçişte seviyeden: önceki fiyat seviyenin öbür tarafındaysa çıkış seviyenin kendisi
-            sev = lambda lvl, kar_yonu: lvl if oc is not None and ((oc < lvl) if (uzun == kar_yonu) else (oc > lvl)) else cikis
-            onceki_sl = p.get("sl")
-            self._takip_guncelle(p, cikis)
-            if p.get("sl") is not None and (cikis <= p["sl"] if uzun else cikis >= p["sl"]):
-                neden = "takip" if p.get("takipEtkin") else "sl"
-                cik = sev(p["sl"], False) if p.get("sl") == onceki_sl else cikis
-                olaylar += self._kapat(hesap, p, self._kaymali(hesap, p["spec"], cik, "sat" if uzun else "al"), p["miktar"], neden, yapici=False)
-                continue
-            for i, t in enumerate(list(p.get("tplar") or [])):
-                if not (cikis >= t["fiyat"] if uzun else cikis <= t["fiyat"]):
-                    break
-                spec = p["spec"]
-                pay = _yuvarla_adim(p.get("ilkMiktar", p["miktar"]) * t["oran"] / 100, spec.get("adim"))
-                pay = max(pay, spec.get("min", 0))
-                p["tplar"] = [x for x in p["tplar"] if x is not t]
-                kalan_sira = len(p.get("ilkTplar", [])) or 0
-                olaylar += self._kapat(hesap, p, sev(t["fiyat"], True), min(pay, p["miktar"]), f"tp{i + 1 + kalan_sira}", yapici=True)
-                if p["id"] not in self.pozisyonlar:
-                    break
             if p["id"] not in self.pozisyonlar:
                 continue
-            if p.get("tp") is not None and (cikis >= p["tp"] if uzun else cikis <= p["tp"]):
-                olaylar += self._kapat(hesap, p, sev(p["tp"], True), p["miktar"], "tp", yapici=True)
+            if gecmis_an and simdi < p["acilis"]:
+                continue  # pozisyon açılmadan önceki yol noktası onu kapatamaz (K12)
+            hesap = self.hesaplar.get(p["hesap"])
+            try:
+                olaylar += self._pozisyon_isle(hesap, p, sembol, surekli, hesaplar)
+            except Eksik:
+                continue
         for hid in hesaplar:
             if hid in self.hesaplar:
-                olaylar += self._marjin_denetle(self.hesaplar[hid])
-        if olaylar:
-            self._kaydet()
+                try:
+                    olaylar += self._marjin_denetle(self.hesaplar[hid])
+                except Eksik:
+                    pass
+        self._kaydet()  # olay olmasa da (ör. takip eden stop, son fiyat) yazılanlar kalıcı olsun; hata yarıda bırakmasın (K3)
+        return olaylar
+
+    def _emir_isle(self, hesap, e, sembol, surekli, hesaplar):
+        f = hesap and self.fiyat(hesap, sembol, e["spec"])
+        if not f:
+            return []
+        bid, ask = f
+        al = e["yon"] == "al"
+        ref = ask if al else bid
+        onceki = self._ayarla(hesap, e["spec"], *surekli) if surekli else None
+        oref = None if onceki is None else (onceki[1] if al else onceki[0])
+        if e["tur"] == "limit":
+            tetik = ref <= e["fiyat"] if al else ref >= e["fiyat"]
+        else:
+            tetik = ref >= e["fiyat"] if al else ref <= e["fiyat"]
+        if not tetik:
+            return []
+        if e["tur"] == "stoplimit":  # stop tetiklendi: aynı emir limit emre dönüşür (MT5'teki gibi)
+            e["tur"], e["fiyat"] = "limit", e.pop("limitFiyat")
+            e["tetiklendi"] = self._simdi()
+            self._yaz("emir", e, hesap=e["hesap"])
+            return [{"tip": "emir", "hesap": e["hesap"], "mesaj": f"{self._ad(e)} stop tetiklendi, limit emir kondu: {e['fiyat']}"}]
+        # Limit: boşlukla atlanmışsa daha iyi olan anlık fiyat; stop: anlık fiyat + kayma (daha kötü olabilir).
+        # Fiyat seviyenin üstünden kesintisiz geçtiyse (telafi) tam seviyeden.
+        gecti = oref is not None and ((oref > e["fiyat"]) if (al == (e["tur"] == "limit")) else (oref < e["fiyat"]))
+        if e["tur"] == "limit":
+            dolum = e["fiyat"] if gecti else (min(ref, e["fiyat"]) if al else max(ref, e["fiyat"]))
+        else:
+            dolum = self._kaymali(hesap, e["spec"], e["fiyat"] if gecti else ref, e["yon"])
+        try:
+            self._marjin_yeter_mi(hesap, self._ek_marjin(hesap, e, (bid + ask) / 2))
+        except Eksik:
+            raise
+        except Hata as h:  # yalnızca gerçek "yetersiz marjin" emri iptal eder (K2)
+            self.emirler.pop(e["id"], None)
+            self._sil("emir", e["id"])
+            return [{"tip": "iptal", "hesap": e["hesap"], "mesaj": f"{self._ad(e)} dolamadı ve iptal edildi: {h}"}]
+        olaylar = self._doldur(hesap, e, dolum, yapici=e["tur"] == "limit")
+        # Dolum ve kayıt ancak hesaplama başarılı olunca: emir ancak şimdi silinir
+        self.emirler.pop(e["id"], None)
+        self._sil("emir", e["id"])
+        hesaplar.add(hesap["id"])
+        return olaylar
+
+    def _pozisyon_isle(self, hesap, p, sembol, surekli, hesaplar):
+        f = hesap and self.fiyat(hesap, sembol, p["spec"])
+        if not f:
+            return []
+        p["sonFiyat"] = [f[0], f[1]]  # fiyat sonradan kesilirse (hafta sonu, MT5 kopuk) marjin bununla sayılır (K23)
+        hesaplar.add(hesap["id"])
+        olaylar = []
+        uzun = p["yon"] == "al"
+        cikis = f[0] if uzun else f[1]
+        oc = None
+        if surekli:
+            o2 = self._ayarla(hesap, p["spec"], *surekli)
+            oc = o2[0] if uzun else o2[1]
+        # Kesintisiz geçişte seviyeden: önceki fiyat seviyenin öbür tarafındaysa çıkış seviyenin kendisi
+        sev = lambda lvl, kar_yonu: lvl if oc is not None and ((oc < lvl) if (uzun == kar_yonu) else (oc > lvl)) else cikis
+        onceki_sl = p.get("sl")
+        self._takip_guncelle(p, cikis)
+        if p.get("sl") is not None and (cikis <= p["sl"] if uzun else cikis >= p["sl"]):
+            neden = "takip" if p.get("takipEtkin") else "sl"
+            cik = sev(p["sl"], False) if p.get("sl") == onceki_sl else cikis
+            return self._kapat(hesap, p, self._kaymali(hesap, p["spec"], cik, "sat" if uzun else "al"), p["miktar"], neden, yapici=False)
+        for t in list(p.get("tplar") or []):
+            if not (cikis >= t["fiyat"] if uzun else cikis <= t["fiyat"]):
+                break
+            spec = p["spec"]
+            toplam_oran = p.get("tpVurulanOran", 0.0) + sum(x["oran"] for x in p.get("tplar") or [])
+            son_kademe = len(p["tplar"]) == 1
+            if son_kademe and toplam_oran >= 100 - 1e-9:
+                pay = p["miktar"]  # toplam %100: aşağı yuvarlamadan kalan son lot da kapanır (K26)
+            else:
+                pay = _yuvarla_adim(p.get("ilkMiktar", p["miktar"]) * t["oran"] / 100, spec.get("adim"))
+                pay = max(pay, spec.get("min", 0))
+            p["tplar"] = [x for x in p["tplar"] if x is not t]
+            p["tpSayac"] = p.get("tpSayac", 0) + 1  # vurulan kademe sırası: günlükte "Kâr al 2" doğru yazılsın (K24)
+            p["tpVurulanOran"] = p.get("tpVurulanOran", 0.0) + t["oran"]
+            olaylar += self._kapat(hesap, p, sev(t["fiyat"], True), min(pay, p["miktar"]), f"tp{p['tpSayac']}", yapici=True)
+            if p["id"] not in self.pozisyonlar:
+                return olaylar
+        if p.get("tp") is not None and (cikis >= p["tp"] if uzun else cikis <= p["tp"]):
+            olaylar += self._kapat(hesap, p, sev(p["tp"], True), p["miktar"], "tp", yapici=True)
         return olaylar
 
     def _takip_guncelle(self, p, cikis):
@@ -1099,10 +1218,13 @@ class Motor:
             if not hesap or hesap.get("telafiYolu", "kotumser") != "kotumser":
                 continue
             karlar = [x for x in [p.get("tp")] + [t["fiyat"] for t in p.get("tplar") or []] if x is not None]
+            # Çakışma, dolumda kullanılan fiyatla aranır (ham bid/ask + hesabın ek spread'i); yoksa yalnızca spread
+            # yüzünden zarar kese değen mumda kötümser modda bile önce kâr al doluyordu (K30)
+            fiyat_ = lambda x: self._ayarla(hesap, p["spec"], *self._ham(p["spec"], x, sp))
             if p["yon"] == "al":
-                if l <= p["sl"] and any(h >= k for k in karlar):
+                if fiyat_(l)[0] <= p["sl"] and any(fiyat_(h)[0] >= k for k in karlar):
                     return [o, l, h, c]
-            elif h + sp >= p["sl"] and any(l + sp <= k for k in karlar):
+            elif fiyat_(h)[1] >= p["sl"] and any(fiyat_(l)[1] <= k for k in karlar):
                 return [o, h, l, c]
         return yol
 
@@ -1113,18 +1235,45 @@ class Motor:
             return fiyat, fiyat + sp
         return fiyat - sp / 2, fiyat + sp / 2
 
-    def telafi(self, mumlar):
+    def telafi(self, mumlar, bas=None):
         """Kapalı kalınan süreyi 1 dakikalık mumlarla baştan oynat. mumlar: {sembol: [{t, o, h, l, c, s}]} (t: UTC ms,
-        s: spread fiyat birimiyle). Bütün semboller zaman sırasıyla işlenir; süre, swap, fonlama, marjin de o anki zamanla."""
-        olaylar = []
+        s: spread fiyat birimiyle). Bütün semboller zaman sırasıyla işlenir; süre, swap, fonlama, marjin de o anki zamanla.
+        bas: verilirse bundan önceki mumlar oynatılmaz, yalnızca sembolün başlangıç fiyatını verir (K8)."""
+        self.telafi_basla(mumlar, bas)
+        while not self.telafi_adim(10 ** 9):
+            pass
+        return self.telafi_bitir()
+
+    def telafi_basla(self, mumlar, bas=None):
+        """Parçalı telafi (K9): sunucu her adımdan sonra başka işlere (pencere, istekler) zaman tanır."""
         ozellik = {}
         for x in list(self.pozisyonlar.values()) + list(self.emirler.values()):
             if self._kapsamda(x):
                 ozellik.setdefault(x["sembol"], x["spec"])
-        sira = sorted(((m["t"], sembol, m) for sembol, liste in mumlar.items() if sembol in ozellik for m in liste), key=lambda x: (x[0], x[1]))
         self._telafi = True
+        self._telafi_semboller = {s for s in mumlar if s in ozellik}
+        self._gecici, self._gecici_zaman = {}, None
+        sira = []
+        for sembol in self._telafi_semboller:
+            for m in sorted(mumlar[sembol], key=lambda m: m["t"]):
+                if bas is not None and m["t"] < bas:
+                    self._gecici[sembol] = self._ham(ozellik[sembol], m["c"], m.get("s"))  # telafiden önceki son fiyat
+                else:
+                    sira.append((m["t"], sembol, m))
+        sira.sort(key=lambda x: (x[0], x[1]))
+        self._telafi_is = {"sira": sira, "i": 0, "ozellik": ozellik, "olaylar": []}
+
+    def telafi_adim(self, en_cok=600):
+        """En çok 'en_cok' mum işler. Bitti mi döner."""
+        isler = self._telafi_is
+        if not isler:
+            return True
+        sira, ozellik = isler["sira"], isler["ozellik"]
+        son = min(isler["i"] + en_cok, len(sira))
+        self._adimda = True
+        eski_zaman = self._gecici_zaman
         try:
-            for t, sembol, m in sira:
+            for t, sembol, m in sira[isler["i"]:son]:
                 spec = ozellik[sembol]
                 yol = self._mum_yolu(sembol, m)
                 onceki = None
@@ -1133,12 +1282,24 @@ class Motor:
                     ham = self._ham(spec, fy, m.get("s"))
                     self._gecici[sembol] = ham
                     if k == 0:
-                        olaylar += self.zaman_gecti()
-                    olaylar += self.fiyat_geldi(sembol, surekli=onceki)
+                        isler["olaylar"] += self.zaman_gecti()
+                    isler["olaylar"] += self.fiyat_geldi(sembol, surekli=onceki)
                     onceki = ham
         finally:
-            self._telafi = False
-            self._gecici, self._gecici_zaman = {}, None
+            self._adimda = False
+            self._gecici_zaman = eski_zaman  # adımlar arasında canlı işler (öbür semboller) bugünün saatiyle çalışır
+        isler["i"] = son
+        return son >= len(sira)
+
+    def telafi_son_an(self):
+        """Telafide işlenen son mumun açılışı (ms) ya da None."""
+        isler = self._telafi_is
+        return isler["sira"][isler["i"] - 1][0] if isler and isler["i"] else None
+
+    def telafi_bitir(self):
+        olaylar = (self._telafi_is or {}).get("olaylar", [])
+        self._telafi, self._telafi_is, self._telafi_semboller = False, None, set()
+        self._gecici, self._gecici_zaman = {}, None
         for o in olaylar:
             o["cevrimdisi"] = True
             if o.get("mesaj"):
@@ -1162,15 +1323,23 @@ class Motor:
         if sembol not in tk["spread"]:
             tk["spread"][sembol] = max(float(spread or 0), 0.0)
         sp = tk["spread"][sembol]
-        payi = (0, sure // 3, 2 * sure // 3, max(sure - 1000, 2 * sure // 3))
+        payi_f = lambda s: (0, s // 3, 2 * s // 3, max(s - 1000, 2 * s // 3))
         ilk_t = None if tk["zaman"] is not None else min((int(m["t"]) for m in mumlar), default=None)
-        olaylar = []
+        olaylar, atlanan = [], 0
         eski = self._kapsam, self._gecici_zaman
         self._kapsam = hesap_id
         try:
-            for m in sorted(mumlar, key=lambda x: x["t"]):
+            sirali = sorted(mumlar, key=lambda x: x["t"])
+            for j, m in enumerate(sirali):
                 t = int(m["t"])
+                # Mum başına süre (aylık/haftalık mumlar eşit değil); partideki sonraki mumun açılışını geçemez (P3)
+                s = int(m.get("d") or sure)
+                if j + 1 < len(sirali):
+                    s = min(s, int(sirali[j + 1]["t"]) - t)
+                s = max(s, 1000)
+                payi = payi_f(s)
                 if tk["zaman"] is not None and t <= tk["zaman"]:
+                    atlanan += 1  # hesabın saati ileride (aynı tekrar hesabını iki grafik oynatıyor): uyarı için sayılır (K16)
                     continue
                 mm = {"o": float(m["o"]), "h": float(m["h"]), "l": float(m["l"]), "c": float(m["c"]), "s": sp}
                 yol = self._mum_yolu(sembol, mm)
@@ -1199,11 +1368,12 @@ class Motor:
         self._kaydet()
         for o in olaylar:
             o["tekrar"] = True
+        self.son_atlanan = atlanan
         return olaylar
 
     # ---------- Zaman geçtikçe: süresi dolan emirler, swap, fonlama, marjin ----------
     def zaman_gecti(self):
-        if self._kapsam is None and self.telafi_bekliyor and not self._telafi:
+        if self._kapsam is None and self.telafi_bekliyor and not self._adimda:
             return []
         simdi = self._simdi()
         olaylar, degisen = [], set()
@@ -1215,10 +1385,13 @@ class Motor:
         fon_f = getattr(self.piyasa, "fonlama", None)
         for p in list(self.pozisyonlar.values()):
             hesap = self.hesaplar.get(p["hesap"])
-            if not hesap or not hesap.get("swap", True) or not self._kapsamda(p):
+            if not hesap or not self._kapsamda(p):
                 continue
+            # Swap kapalıyken de sayaçlar ilerler (tutar eklenmez); yoksa açılınca kapalı geçen bütün geceler bir anda kesiliyordu (K19)
+            swap_acik = hesap.get("swap", True)
             spec = p["spec"]
             tutar = 0.0
+            eski = (p.get("swapGunu"), p.get("sonFonlama"))
             try:
                 if spec.get("kaynak") == "mt5" and gun_f:
                     bugun = gun_f(simdi)
@@ -1227,31 +1400,41 @@ class Motor:
                             p["swapGunu"] = bugun
                         while p["swapGunu"] < bugun:
                             gece = p["swapGunu"]  # bu günün gecesi (sonraki gün 00:00'da işlenir)
-                            tutar += self._swap_gecesi(hesap, p, gece)
+                            if swap_acik:
+                                tutar += self._swap_gecesi(hesap, p, gece)
                             p["swapGunu"] = gece + 1
                 elif spec.get("kaynak") == "vadeli" and fon_f:
                     oran = fon_f(p["sembol"])
+                    # Aralık sembol başına (Binance'te 4 ya da 1 saatlik sözleşmeler var; sabit 8 saat eksik alıyordu, K20)
+                    ara_f = getattr(self.piyasa, "fonlama_araligi", None)
+                    aralik = (ara_f(p["sembol"]) if ara_f else None) or FONLAMA_ARALIK
                     son = p.get("sonFonlama") or p["acilis"]
-                    sinir = (son // FONLAMA_ARALIK + 1) * FONLAMA_ARALIK
+                    sinir = (son // aralik + 1) * aralik
                     while sinir <= simdi:
-                        if oran is not None:
+                        if swap_acik:
                             f = self.fiyat(hesap, p["sembol"], spec)
-                            if f:
-                                orta = (f[0] + f[1]) / 2
-                                ham = -(1 if p["yon"] == "al" else -1) * p["miktar"] * spec["sozlesme"] * orta * oran
-                                tutar += ham * self.kur(spec["karPara"], hesap["para"])
+                            if oran is None or not f:
+                                break  # oran ya da fiyat yok: dönem atlanmaz, gelince alınır (K4)
+                            orta = (f[0] + f[1]) / 2
+                            ham = -(1 if p["yon"] == "al" else -1) * p["miktar"] * spec["sozlesme"] * orta * oran
+                            tutar += ham * self.kur(spec["karPara"], hesap["para"])
                         p["sonFonlama"] = sinir
-                        sinir += FONLAMA_ARALIK
+                        sinir += aralik
             except Hata:
+                p["swapGunu"], p["sonFonlama"] = eski  # yarım kalan gece bir sonraki denemede baştan
                 continue
             if tutar:
                 p["swap"] = round(p.get("swap", 0.0) + tutar, 8)
                 degisen.add(hesap["id"])
                 olaylar.append({"tip": "swap", "hesap": hesap["id"], "mesaj": ""})
-            self._yaz("pozisyon", p, hesap=p["hesap"])
+            if tutar or eski != (p.get("swapGunu"), p.get("sonFonlama")):
+                self._yaz("pozisyon", p, hesap=p["hesap"])  # yalnızca değiştiyse: uzun telafide her dakika her pozisyonu yazmak yavaştı (K9)
         for hid in {p["hesap"] for p in self.pozisyonlar.values() if self._kapsamda(p)}:
             if hid in self.hesaplar:
-                olaylar += self._marjin_denetle(self.hesaplar[hid])
+                try:
+                    olaylar += self._marjin_denetle(self.hesaplar[hid])
+                except Eksik:
+                    pass
         if olaylar or degisen:
             self._kaydet()
         return olaylar
@@ -1284,7 +1467,7 @@ class Motor:
             return 0.0
         if para == hesap["para"]:
             return ham * kat
-        if para == spec["karPara"] and spec.get("marjinPara") == hesap["para"]:
+        if para == spec["karPara"] and forex_kisayolu(hesap, spec):
             f = self.fiyat(hesap, p["sembol"], spec)
             if f:
                 return ham / ((f[0] + f[1]) / 2) * kat
@@ -1416,7 +1599,14 @@ class Motor:
             d = self._hesap_durumu(h)
             if not d["eksik"]:
                 varlik.append((self._simdi(), d["varlik"]))
-        egri = sorted([(t, v, "b") for t, v in bakiye] + [(t, v, "v") for t, v in varlik])
+        # Açık pozisyon varken bakiye varlık değildir (açık K/Z eksik): o anlardaki bakiye noktaları düşüşe katılmaz.
+        # Yoksa varlık 10.800 iken kesilen 2,5 $ komisyon 10.000'lik bakiye noktası yüzünden 800 $ düşüş görünüyordu (K27)
+        import bisect
+        araliklar = [(i["acilis"], i["kapanis"]) for i in parcalar] + [(p["acilis"], float("inf")) for p in self.pozisyonlar.values() if p["hesap"] == hesap_id]
+        baslar = sorted(a for a, _ in araliklar); bitisler = sorted(b for _, b in araliklar)
+        acik_mi = lambda t: bisect.bisect_left(baslar, t) - bisect.bisect_right(bitisler, t) > 0
+        # Hiç varlık kaydı yoksa (eğri yalnızca bakiyeden) bakiye noktalarının hepsi kullanılır
+        egri = sorted([(t, v, "b") for t, v in bakiye if not (varlik and acik_mi(t))] + [(t, v, "v") for t, v in varlik])
         tepe, tepe_t, dd = None, None, {"para": 0.0, "yuzde": 0.0, "bas": None, "son": None}
         for t, v, _ in egri:
             if tepe is None or v > tepe:

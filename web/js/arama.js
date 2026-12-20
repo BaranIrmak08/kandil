@@ -1,7 +1,7 @@
 // Sembol arama penceresi (TradingView'daki gibi: yazınca aç, kategori sekmeleri, listeye ekle).
 import * as veri from "./veri.js";
 import { pencere } from "./pencere.js";
-import { ikonHtml } from "./yardim.js";
+import { ikonHtml, kacis } from "./yardim.js";
 
 const TURLER = [["", "Tümü"], ["kripto", "Kripto"], ["forex", "Forex"], ["endeks", "Endeksler"], ["emtia", "Emtia"], ["hisse", "Hisseler"]];
 
@@ -11,7 +11,7 @@ export function sembolArama(uyg, secildi, { baslik = "Sembol arama", ilk = "", c
     baslik, genislik: 720,
     icerik: k => {
       k.classList.add("arama");
-      k.innerHTML = `<div class="ar-ust"><span>🔍</span><input class="ar-giris" placeholder="Sembol, ad veya kod" value="${ilk}"></div>
+      k.innerHTML = `<div class="ar-ust"><span>🔍</span><input class="ar-giris" placeholder="Sembol, ad veya kod" value="${kacis(ilk)}"></div>
         <div class="ar-turler"></div><div class="ar-sonuclar"></div><div class="ar-alt">↑↓ ile seç · Enter: aç · Shift+Enter: listeye ekle${coklu ? " · birden fazla ekleyebilirsin" : ""}</div>`;
       const turKutu = k.querySelector(".ar-turler");
       TURLER.forEach(([kod, ad]) => {
@@ -43,7 +43,7 @@ export function sembolArama(uyg, secildi, { baslik = "Sembol arama", ilk = "", c
     sonuclar.forEach((t, i) => {
       const d = document.createElement("div"); d.className = "ar-satir" + (i === secili ? " secili" : "");
       const listede = uyg.semboller.includes(t.ad);
-      d.innerHTML = `${ikonHtml(t.ad)}<b>${t.ad}</b><span class="ar-ack">${t.aciklama || ""}</span><span class="ar-tur">${t.tur}</span>
+      d.innerHTML = `${ikonHtml(t.ad)}<b>${kacis(t.ad)}</b><span class="ar-ack">${kacis(t.aciklama)}</span><span class="ar-tur">${kacis(t.tur)}</span>
         <span class="ar-kaynak">${{ binance: "Binance", vadeli: "Binance Vadeli" }[t.kaynak] || "MT5"}</span>
         <button class="ar-ekle ${listede ? "var" : ""}" title="${listede ? "Listede" : "İzleme listesine ekle"}">${listede ? "✓" : "+"}</button>`;
       d.onclick = e => { if (e.target.closest(".ar-ekle")) ekle(t, d); else ac(t); };
@@ -59,7 +59,9 @@ export function sembolArama(uyg, secildi, { baslik = "Sembol arama", ilk = "", c
     return tam.ad;
   }
   async function ac(t) { const ad = await tanit(t); p.kapat(true); secildi(ad); }
-  async function ekle(t, satirEl) {
+  let ekleSirasi = Promise.resolve();
+  function ekle(t, satirEl) { return (ekleSirasi = ekleSirasi.then(() => ekle_(t, satirEl)).catch(() => {})); }  // sırayla: biri ötekini ezmesin (S6)
+  async function ekle_(t, satirEl) {
     if (uyg.semboller.includes(t.ad)) return;
     const ad = await tanit(t);
     await veri.listeAyarla([...uyg.semboller, ad]);

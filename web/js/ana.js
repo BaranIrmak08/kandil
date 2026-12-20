@@ -1,5 +1,5 @@
 // Uygulamanın ana dosyası: düzen (çoklu grafik), üst/alt çubuklar, izleme listesi, eşitleme.
-import { TF, TF_GRUPLARI, GRAFIK_TIPLERI, kayit, menuAc, menuKapat, ikonHtml, sayi, isaretli, tfEkle, disariKapat } from "./yardim.js";
+import { TF, TF_GRUPLARI, GRAFIK_TIPLERI, kayit, menuAc, menuKapat, ikonHtml, sayi, isaretli, tfEkle, disariKapat, kacis, tzFarki } from "./yardim.js";
 import * as veri from "./veri.js";
 import { Liste } from "./liste.js";
 import { Grafik } from "./grafik.js";
@@ -14,6 +14,7 @@ import { bildirim, sor } from "./pencere.js";
 import { SanalIslem } from "./sanal.js";
 import { sozlesmeDenetle } from "./sozlesme.js";
 import { guncellemeDenetle } from "./guncelleme.js";
+import { tekPencere } from "./tekpencere.js";
 
 const DUZENLER = {
   "1": { ad: "Tek grafik", sayi: 1, izgara: "1fr / 1fr" },
@@ -38,6 +39,10 @@ const uyg = {
 
   async basla() {
     await kayit.yukle();
+    // Bozuk ayar dosyası kenara alındıysa kullanıcı bilsin (L6)
+    for (const u of kayit.veri._uyarilar || []) bildirim("⚠ " + kacis(u), 15000);
+    delete kayit.veri._uyarilar;
+    tekPencere();
     // İlk açılışta kullanım koşulları (kabul edilene kadar programın önünde durur); ardından yeni sürüm var mı
     sozlesmeDenetle().then(() => setTimeout(() => guncellemeDenetle(), 2000));
     ayarlar.yukle();
@@ -46,8 +51,9 @@ const uyg = {
     this.sembolleriAyarla(liste);
     this.mt5Durum(mt5, false, mt5Neden);
     this.esitle = { ...this.esitle, ...(kayit.veri.esitle || {}) };
-    this.favoriTf = kayit.veri.favoriTf || FAVORI_TF;
-    this.ozelTf = kayit.veri.ozelTf || []; this.ozelTf.forEach(tfEkle);
+    // Geçersiz kayıtlı zaman dilimleri (ör. eski sürümün kaydettiği "0m") atılır (S2)
+    this.favoriTf = (kayit.veri.favoriTf || FAVORI_TF).filter(k => TF[k]);
+    this.ozelTf = (kayit.veri.ozelTf || []).filter(k => TF[k]); this.ozelTf.forEach(tfEkle);
 
     this.liste = new Liste(document.getElementById("liste"), this.listeSembolleri(), ad => this.sembolSec(ad), this);
     this.cizimler = new CizimYoneticisi(this);
@@ -57,6 +63,10 @@ const uyg = {
     this.alarmlar = new Alarmlar(this);
 
     const d = kayit.veri.duzen || {};
+    // Grafikteki ya da alarmdaki sembol seçili listede yoksa (liste boş, sembol listeden çıkarılmış) tanımını
+    // bilinenlerden al; yoksa grafik listenin ilk sembolüne kayıyor ya da liste boşken açılış çöküyordu (S1)
+    const gerekli = [...(d.hucreler || []).map(x => x?.s), ...(kayit.veri.alarmlar || []).map(a => a.sembol)];
+    for (const a of gerekli) if (a && !this.bilgi[a] && ilk.tanimlar?.[a]) this.bilgi[a] = { ...ilk.tanimlar[a] };
     this.duzenKur(d.tip || "1", d.hucreler || [{ s: "BTCUSDT", tf: "1h" }]);
     this.aktifYap(this.hucreler[Math.min(d.aktif || 0, this.hucreler.length - 1)]);
 
@@ -67,11 +77,11 @@ const uyg = {
 
     veri.dinle("fiyatlar", m => {
       for (const f of m.veri) {
+        this.alarmlar.fiyat(f);  // listede ya da grafikte olmasa da alarmı denetlenir (Q13)
         const b = this.bilgi[f.s]; if (!b) continue;
         Object.assign(b, { p: f.p ?? b.p, b: f.b ?? b.b, a: f.a ?? b.a, t: f.t ?? b.t });
         this.liste.fiyat(f);
         this.hucreler.forEach(h => h.fiyat(f));
-        this.alarmlar.fiyat(f);
       }
       this.baslikYaz();
     });
@@ -86,10 +96,15 @@ const uyg = {
       el.textContent = acik ? this.mt5Yazisi() : "○ Bağlantı yok";
       el.className = acik ? (this.mt5 ? "iyi" : "uyari") : "kotu";
       if (acik) this.izlenenleriBildir();
+      // Bağlantı geri gelince kopukken kaçan mumlar sunucudan yeniden alınır (S5)
+      if (acik && this._baglantiKoptu) this.hucreler.forEach(h => { if (!h.tekrar && h.s) h.yenidenYukle(); });
+      this._baglantiKoptu = !acik;
     });
     veri.baglan();
-    setInterval(() => this.saat(), 1000); this.saat();
-    addEventListener("beforeunload", () => this.kaydet(true));
+    // Uyku: saat bir anda ileri atladıysa aradaki mumlar eksiktir, grafikler sunucudan yeniden alınır (S5)
+    let sonTik = Date.now();
+    setInterval(() => { const s = Date.now(); if (s - sonTik > 60e3) this.hucreler.forEach(h => { if (!h.tekrar && h.s) h.yenidenYukle(); }); sonTik = s; this.saat(); }, 1000); this.saat();
+    addEventListener("beforeunload", () => { this.kaydet(true); kayit.hemenGonder(); });  // zamanlayıcı kapanışta çalışmıyordu (Q15)
   },
 
   veriGeldi(h) {
@@ -107,6 +122,7 @@ const uyg = {
   listeSembolleri() { return this.semboller.map(a => this.bilgi[a]).filter(Boolean); },
 
   mt5Durum(acik, baglaniyor, neden = null) {
+    if (acik && this.mt5 === false) this.hucreler.filter(h => h.s?.kaynak === "mt5" && h.$(".hata")?.style.display === "block").forEach(h => h.tekrarDene());  // (S9)
     this.mt5 = acik; this.mt5Baglaniyor = !acik && !!baglaniyor; this.mt5Neden = acik ? null : neden;
     const el = document.getElementById("baglanti");
     el.title = this.mt5Neden ? "Forex, endeks, emtia ve hisse verisi MetaTrader 5'ten gelir. " + (this.mt5Neden === "paket" ? "MetaTrader5 Python paketi kurulu değil." : this.mt5Neden === "kapali" ? "MT5 kapatıldı; Kandil onu kendiliğinden yeniden açmaz. MT5'i açınca ya da Kandil'i yeniden açınca bağlanır." : "MT5 kurulu değil ya da bir hesapla giriş yapılmamış (ücretsiz demo hesap yeter).") + " Kripto (Binance) MT5 olmadan çalışır." : "";
@@ -133,19 +149,20 @@ const uyg = {
     kutu.style.gridTemplate = d.izgara;
     kutu.style.gridTemplateAreas = d.alanlar ? d.alanlar[0] : "";
     // Fazla hücreleri kaldır, eksikleri ekle
-    while (this.hucreler.length > d.sayi) { const h = this.hucreler.pop(); h.k && klinecharts.dispose(h.el); h.kutu.remove(); }
+    while (this.hucreler.length > d.sayi) { const h = this.hucreler.pop(); h.tekrar?.bitir(true); h.k && klinecharts.dispose(h.el); h.kutu.remove(); }  // kaldırılan hücrenin tekrarı arka planda sürmesin (P4)
     const ornek = this.aktif?.durum() || durumlar[0] || { s: "BTCUSDT", tf: "1h" };
     for (let i = this.hucreler.length; i < d.sayi; i++) {
       const el = document.createElement("div");
       if (d.alanlar) el.style.gridArea = "abcdefgh"[i];
       kutu.appendChild(el);
-      const dur = durumlar[i] || { ...ornek, gostergeler: [] };
+      const { gostergeler: _g, ...ornekDurum } = ornek;
+      const dur = durumlar[i] || { ...ornekDurum };  // gostergeler alanı yok: ilk kurulumdaki gibi hacimle gelir (R21)
       const h = new Grafik(el, this, dur);
       this.hucreler.push(h);
       this.sanal?.alsatHazirla(h);
-      const s = this.bilgi[dur.s] || this.bilgi[this.semboller[0]];
+      const s = this.bilgi[dur.s] || this.bilgi[this.semboller[0]] || Object.values(this.bilgi)[0];
       this.gostergeler.kur(h, dur.gostergeler);
-      h.ac(s, dur.tf || "1h");
+      if (s) h.ac(s, TF[dur.tf] ? dur.tf : "1h");
     }
     this.hucreler.forEach((h, i) => { if (d.alanlar) h.kutu.style.gridArea = "abcdefgh"[i]; else h.kutu.style.gridArea = ""; });
     kutu.classList.toggle("coklu", d.sayi > 1);
@@ -189,7 +206,8 @@ const uyg = {
         else {
           const x = h.k.convertToPixel({ timestamp: c.timestamp }, { paneId: "candle_pane" })?.x;
           const ayniSembol = h.s?.ad === kaynak.s?.ad && c.kLineData && c.paneId === "candle_pane";
-          const y = ayniSembol ? h.k.convertToPixel({ value: kaynak.k.convertFromPixel([{ y: c.y }], { paneId: "candle_pane" })?.value }, { paneId: "candle_pane" })?.y : -1000;
+          const deger = [].concat(kaynak.k.convertFromPixel([{ y: c.y }], { paneId: "candle_pane" }) || [])[0]?.value;  // dizi döner (S7)
+          const y = ayniSembol && deger != null ? [].concat(h.k.convertToPixel({ value: deger }, { paneId: "candle_pane" }) || [])[0]?.y ?? h.k.convertToPixel({ value: deger }, { paneId: "candle_pane" })?.y : -1000;
           if (x != null) h.k.executeAction("onCrosshairChange", { x, y: y ?? -1000, paneId: "candle_pane" });
         }
       } catch {}
@@ -202,9 +220,9 @@ const uyg = {
     if (!this.esitle.zaman || this.hucreler.length < 2 || this._zamanKilidi) return;
     const liste = kaynak.k.getDataList(), r = kaynak.k.getVisibleRange();
     const son = liste[Math.min(r.to - 1, liste.length - 1)]; if (!son) return;
-    this._zamanKilidi = true;
-    for (const h of this.hucreler) if (h !== kaynak) { try { h.k.scrollToTimestamp(son.timestamp); } catch {} }
-    setTimeout(() => (this._zamanKilidi = false), 50);
+    this._zamanKilidi = true;  // senkron kilit: 50 ms zamanlayıcı sürüklemenin son hareketini yutuyordu (S22)
+    try { for (const h of this.hucreler) if (h !== kaynak) { try { h.k.scrollToTimestamp(son.timestamp); } catch {} } }
+    finally { this._zamanKilidi = false; }
   },
 
   kaydet(hemen = false) {
@@ -220,6 +238,8 @@ const uyg = {
   baslikYaz() {
     const s = this.aktif?.s; if (!s) return;
     const b = this.bilgi[s.ad];
+    const tk = this.aktif.tekrar;
+    if (tk?.tam) { document.title = `${s.ad} ${sayi(tk.tam[tk.i]?.close, s.ondalik)} · tekrar`; return; }  // canlı fiyat geleceği gösterirdi (S10)
     const fark = b?.p != null && b.onceki ? (b.p - b.onceki) / b.onceki * 100 : null;
     document.title = `${s.ad} ${sayi(b?.p, s.ondalik)} ${fark == null ? "" : (fark >= 0 ? "▲ " : "▼ ") + isaretli(fark, 2, "%")}`;
   },
@@ -253,7 +273,7 @@ const uyg = {
 
   tfFavorileriCiz() {
     const k = document.getElementById("tf-favoriler"); k.innerHTML = "";
-    const sirali = Object.keys(TF).filter(t => this.favoriTf.includes(t));
+    const sirali = this.favoriTf.filter(t => TF[t]).sort((a, b) => TF[a].ms - TF[b].ms);  // saniyelik ve özel dilimler de (S25)
     for (const tf of sirali) {
       const b = document.createElement("button"); b.className = "dugme"; b.dataset.tf = tf; b.textContent = TF[tf].etiket; b.title = TF[tf].ad;
       b.onclick = () => this.tfSec(tf); k.appendChild(b);
@@ -304,7 +324,8 @@ const uyg = {
     const m = String(yazi || "").trim().toLowerCase().match(/^(\d+)\s*(sn|d|s|g|h|a)?$/);
     if (!m) return null;
     const b = { sn: "s", d: "m", s: "h", g: "d", h: "w", a: "M" }[m[2] || "d"];
-    return m[1] + b;
+    const kod = +m[1] + b; // "0" ya da çözülemeyen değer kaydedilip sonraki açılışları çökertiyordu (S2)
+    return TF[kod] ? kod : null;
   },
 
   duzenMenusu(dugme) {
@@ -320,13 +341,13 @@ const uyg = {
       const yer = kayit.veri.yerlesimler || {};
       const h3 = document.createElement("div"); h3.className = "baslik"; h3.textContent = "Kayıtlı yerleşimler"; m.appendChild(h3);
       for (const ad of Object.keys(yer)) {
-        const o = document.createElement("div"); o.className = "oge"; o.innerHTML = `${ad}<span class="sil" title="Sil">✕</span>`;
-        o.onclick = () => { menuKapat(); const y = yer[ad]; this.esitle = { ...this.esitle, ...(y.esitle || {}) }; this.duzenKur(y.tip, y.hucreler); this.hucreler.forEach((h, i) => { const d = y.hucreler[i]; if (!d) return; this.gostergeler.hepsiniSil(h); for (const g of d.gostergeler || []) this.gostergeler.ekle(h, g.ad, g); if (this.bilgi[d.s]) h.ac(this.bilgi[d.s], d.tf); if (d.tip && d.tip !== h.tip) h.tipAyarla(d.tip); }); bildirim(`"${ad}" yerleşimi açıldı`); };
+        const o = document.createElement("div"); o.className = "oge"; o.innerHTML = `${kacis(ad)}<span class="sil" title="Sil">✕</span>`;
+        o.onclick = () => { menuKapat(); const y = yer[ad]; this.esitle = { ...this.esitle, ...(y.esitle || {}) }; this.duzenKur(y.tip, y.hucreler); this.hucreler.forEach((h, i) => { const d = y.hucreler[i]; if (!d) return; this.gostergeler.hepsiniSil(h); for (const g of d.gostergeler || []) this.gostergeler.ekle(h, g.ad, g); if (this.bilgi[d.s]) h.ac(this.bilgi[d.s], d.tf); if (d.tip && d.tip !== h.tip) h.tipAyarla(d.tip); h.olcek = { tip: "normal", ters: false, ...(d.olcek || {}) }; h.olcekUygula(); }); this.izlenenleriBildir(); this.ustGuncelle(); this.kaydet(); bildirim(`"${kacis(ad)}" yerleşimi açıldı`); };  // (S4, S28)
         o.querySelector(".sil").onclick = e => { e.stopPropagation(); delete yer[ad]; kayit.yaz({ yerlesimler: yer }); o.remove(); };
         m.appendChild(o);
       }
       const kaydetO = document.createElement("div"); kaydetO.className = "oge"; kaydetO.innerHTML = "💾 Bu yerleşimi kaydet…";
-      kaydetO.onclick = async () => { menuKapat(); const ad = await sor("Yerleşim adı"); if (!ad) return; yer[ad] = { tip: this.duzen, hucreler: this.hucreler.map(h => h.durum()), esitle: this.esitle }; kayit.yaz({ yerlesimler: yer }); bildirim(`"${ad}" kaydedildi`); };
+      kaydetO.onclick = async () => { menuKapat(); const ad = await sor("Yerleşim adı"); if (!ad) return; yer[ad] = structuredClone({ tip: this.duzen, hucreler: this.hucreler.map(h => h.durum()), esitle: this.esitle }); kayit.yaz({ yerlesimler: yer }); bildirim(`"${kacis(ad)}" kaydedildi`); };
       m.appendChild(kaydetO);
       const h2 = document.createElement("div"); h2.className = "baslik"; h2.textContent = "Grafikler arasında eşitle"; m.appendChild(h2);
       for (const [k, ad] of [["sembol", "Sembol"], ["tf", "Zaman dilimi"], ["imlec", "Artı imleci"], ["zaman", "Zaman (kaydırma)"]]) {
@@ -394,7 +415,7 @@ const uyg = {
     const tz = ayarlar.deger("saatDilimi");
     const simdi = new Date();
     const saat = simdi.toLocaleTimeString("tr-TR", { timeZone: tz, hour12: false });
-    const fark = -new Date(simdi.toLocaleString("en-US", { timeZone: "UTC" })).getTime() + new Date(simdi.toLocaleString("en-US", { timeZone: tz })).getTime();
+    const fark = tzFarki(simdi.getTime(), tz);  // (S20)
     const dk = Math.round(fark / 6e4), isaret = dk >= 0 ? "+" : "−", sa = Math.floor(Math.abs(dk) / 60), kalan = Math.abs(dk) % 60;
     document.getElementById("saat").textContent = `${saat} UTC${isaret}${sa}${kalan ? ":" + String(kalan).padStart(2, "0") : ""}`;
   },
@@ -446,10 +467,10 @@ const uyg = {
   // ---- Klavye kısayolları ----
   kisayollar() {
     addEventListener("keydown", e => {
-      if (e.target?.closest?.("input, textarea, select, [contenteditable], .CodeMirror") || document.querySelector(".pencere-arka")) return;
+      if (e.target?.closest?.("input, textarea, select, [contenteditable], .CodeMirror, #editor") || document.querySelector(".pencere-arka")) return;  // (S26)
       const k = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && (k === "y" || (e.shiftKey && k === "z"))) { e.preventDefault(); this.cizimler.yinele(); return; }  // önce: Ctrl+Shift+Z geri alıyordu (Q6)
       if ((e.ctrlKey || e.metaKey) && k === "z") { e.preventDefault(); this.cizimler.geriAl(); return; }
-      if ((e.ctrlKey || e.metaKey) && (k === "y" || (e.shiftKey && k === "z"))) { e.preventDefault(); this.cizimler.yinele(); return; }
       if (this.cizimler.tus(e)) return;
       if (e.altKey && k === "r") { e.preventDefault(); this.aktif.k.scrollToRealTime(); this.aktif.k.setBarSpace(8); return; }
       if (e.altKey && k === "a") { e.preventDefault(); this.alarmlar.yeni(this.aktif); return; }
@@ -544,4 +565,4 @@ const uyg = {
 };
 
 window.uyg = uyg; // hata ayıklama için
-uyg.basla().catch(e => { console.error(e); document.body.insertAdjacentHTML("beforeend", `<div class="acilis-hatasi">Açılış hatası: ${e.message}</div>`); });
+uyg.basla().catch(e => { console.error(e); document.body.insertAdjacentHTML("beforeend", `<div class="acilis-hatasi">Açılış hatası: ${kacis(e.message)}</div>`); });

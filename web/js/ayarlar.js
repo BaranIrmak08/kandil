@@ -1,5 +1,5 @@
 // Grafik ayarları (TradingView: Ayarlar penceresi). Değerler sunucudaki durum dosyasında saklanır.
-import { kayit, disariKapat } from "./yardim.js";
+import { kayit, disariKapat, kacis } from "./yardim.js";
 import { pencere, baslik, satir, onayKutusu, secim, sayiGir, renkSec, dugme, sor, bildirim } from "./pencere.js";
 import { guncellemeDenetle, kuruluSurum } from "./guncelleme.js";
 
@@ -135,7 +135,7 @@ export function ayarlarPenceresi(baslangicSekme = 0) {
         });
         const s = sablonlar();
         if (Object.keys(s).length) { const h = document.createElement("div"); h.className = "baslik"; h.textContent = "Şablonlar"; m.appendChild(h); }
-        for (const ad of Object.keys(s)) oge(`${ad} <span class="sil" title="Sil">✕</span>`, () => { ayarlar.hepsiniAyarla(s[ad]); p.sekmeAc(0); });
+        for (const ad of Object.keys(s)) oge(`${kacis(ad)} <span class="sil" title="Sil">✕</span>`, () => { ayarlar.hepsiniAyarla(s[ad]); p.sekmeAc(0); });
         m.querySelectorAll(".sil").forEach((x, i) => x.onclick = ev => { ev.stopPropagation(); const yeni = { ...s }; delete yeni[Object.keys(s)[i]]; kayit.yaz({ ayarSablonlari: yeni }); m.remove(); });
         document.body.appendChild(m);
         const r = e.currentTarget.getBoundingClientRect(); m.style.left = r.left + "px"; m.style.top = (r.top - m.offsetHeight - 4) + "px";

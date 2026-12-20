@@ -6,6 +6,6 @@ export default {
     const ad = mum.close.map((c, i) => { const h = mum.high[i], l = mum.low[i]; return (c === h && c === l) || h === l ? 0 : ((2 * c - l - h) / (h - l)) * mum.volume[i]; });
     const pay = ta.toplam(ad, g.uzunluk), payda = ta.toplam(mum.volume, g.uzunluk);
     ciz.yatay(0, { ad: "Sıfır", renk: "#787B86" });
-    ciz.cizgi(pay.map((x, i) => x / payda[i]), { ad: "MF", renk: "#43A047" });
+    ciz.cizgi(pay.map((x, i) => (payda[i] ? x / payda[i] : NaN)), { ad: "MF", renk: "#43A047" });  // hacimsiz pencere: değer yok (R16)
   },
 };

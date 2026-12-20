@@ -3,5 +3,5 @@
 Yeni sürüm çıkarırken SURUM'u artır; GitHub'daki sürüm etiketi bununla aynı olmalı (ör. SURUM "0.1.2" -> etiket v0.1.2,
 dosya Kandil-0.1.2.zip). Program açılışta oradaki son sürümle karşılaştırır.
 """
-SURUM = "0.1.2"
+SURUM = "0.1.3"
 DEPO = "BaranIrmak08/kandil"

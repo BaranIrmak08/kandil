@@ -1,6 +1,6 @@
 // Gösterge yöneticisi: grafiğe ekleme/kaldırma, gösterge satırları, ayar penceresi, ekleme penceresi, şablonlar.
 // Hesap ve çizim gosterge_api.js'de; göstergelerin kendisi gostergeler/hazir ve gostergeler/benim klasörlerindeki .js dosyaları.
-import { kayit, disariKapat, TF, TF_GRUPLARI } from "./yardim.js";
+import { kayit, disariKapat, TF, TF_GRUPLARI, kacis } from "./yardim.js";
 import { pencere, baslik, satir, onayKutusu, secim, sayiGir, yaziGir, renkSec, kalinlikSec, dugme, sor, bildirim } from "./pencere.js";
 import { ayarlar } from "./ayarlar.js";
 import { hacimYaz } from "./grafik.js";
@@ -27,17 +27,20 @@ export class GostergeYoneticisi {
 
   // Program açılırken: bütün gösterge dosyalarını yükle
   async hazirla() {
-    await dosyalariYukle(hatalar => bildirim(`⚠ ${hatalar.length} gösterge dosyası yüklenemedi: ${hatalar.map(h => h.yol).join(", ")}`, 8000));
+    await dosyalariYukle(hatalar => bildirim(`⚠ ${hatalar.length} gösterge dosyası yüklenemedi: ${kacis(hatalar.map(h => h.yol).join(", "))}`, 8000));
   }
 
   kur(h, liste) {
     h._gost = [];
     // Hacim yalnızca hiç kayıt yokken (ilk kurulum) gelir; kullanıcı kaldırdıysa boş liste kayıtlıdır, geri eklenmez
     const ilk = Array.isArray(liste) ? liste : [{ ad: "hacim" }];
-    for (const g of ilk) if (TANIMLAR[g.ad]) this.ekle(h, g.ad, g, false);
+    // Dosyası yüklenemeyen gösterge (hatalı benim/ dosyası, Pine zaman aşımı, adı değişen hazır dosya) ayarlarıyla
+    // birlikte saklanır ve kayıtta aynen geri yazılır; dosya düzelince geri gelir (R8)
+    h._kayip = [];
+    for (const g of ilk) if (TANIMLAR[g.ad]) this.ekle(h, g.ad, g, false); else h._kayip.push(g);
   }
   liste(h) { return h?._gost || []; }
-  durum(h) { return this.liste(h).map(g => ({ ad: g.id, girdi: g.girdi, stil: g.stil, gorunur: g.gorunur, alarm: g.alarm, kimlik: g.kimlik, ...(g.ust ? { ust: g.ust } : {}) })); }
+  durum(h) { return [...this.liste(h).map(g => ({ ad: g.id, girdi: g.girdi, stil: g.stil, gorunur: g.gorunur, alarm: g.alarm, kimlik: g.kimlik, ...(g.ust ? { ust: g.ust } : {}) })), ...(h?._kayip || [])]; }
 
   ekle(h, id, kayitli = {}, kaydetSonra = true) {
     const t = TANIMLAR[id]; if (!t || !h?.k) return;
@@ -101,7 +104,7 @@ export class GostergeYoneticisi {
     this.paneEtiketleri(h); this.u.kaydet();
     if (!document.getElementById("nesne-panel").hidden) this.u.cizimler.nesneAgaci();
   }
-  hepsiniSil(h) { for (const g of [...this.liste(h)]) this.kaldir(h, g); }
+  hepsiniSil(h) { for (const g of [...this.liste(h)]) this.kaldir(h, g); h._kayip = []; }
 
   // Editörden kaydedilen gösterge: tanımı yeniden yükle, grafikteki örnekleri yeni koda geçir
   async yenidenYukle(yol) {
@@ -111,13 +114,20 @@ export class GostergeYoneticisi {
       if (g.panel !== TANIMLAR[id].panel && !g.ust) { const d = { girdi: g.girdi, stil: g.stil, gorunur: g.gorunur, alarm: g.alarm }; this.kaldir(h, g); this.ekle(h, id, d); }
       else { const t = TANIMLAR[id]; for (const k of Object.keys(t.girdiler)) if (!(k in g.girdi)) g.girdi[k] = t.girdiler[k].v; this.guncelle(h, g); }
     }
+    // Açılışta yüklenemeyip saklanan örnekler: dosya artık yükleniyor, grafiğe geri koy
+    for (const h of this.u.hucreler) {
+      const geri = (h._kayip || []).filter(x => x.ad === id);
+      if (!geri.length) continue;
+      h._kayip = h._kayip.filter(x => x.ad !== id);
+      for (const k of geri) this.ekle(h, id, k);
+    }
     return id;
   }
 
   karsilastirmaEkle(h, sembol) {
     if (!h || sembol === h.s?.ad) return;
     const renk = ["#FF9800", "#E91E63", "#00BCD4", "#8BC34A", "#9C27B0"][this.liste(h).filter(x => x.id === "karsilastir").length % 5];
-    if (this.ekle(h, "karsilastir", { girdi: { sembol, renk } })) bildirim(`${sembol} karşılaştırma olarak eklendi`);
+    if (this.ekle(h, "karsilastir", { girdi: { sembol, renk } })) bildirim(`${kacis(sembol)} karşılaştırma olarak eklendi`);
   }
   // Sembol değişince fiyat basamağı değişebilir (BTC 2, EURUSD 5): ana grafikteki göstergelerin hassasiyeti de güncellenir.
   // Yoksa fiyat ekseni göstergenin 2 basamağına göre yuvarlanıp gereksiz genişler.
@@ -138,8 +148,9 @@ export class GostergeYoneticisi {
       if (anahtar !== g._etiket) { g._etiket = anahtar; this.paneEtiketleri(h); }
       if (!h.imlecUstunde) { cancelAnimationFrame(h._degerZ); h._degerZ = requestAnimationFrame(() => this.degerleriYaz(h)); }
     } else if (tur === "alarm") {
+      if (kayit.pasif) return; // başka pencere etkin: alarm orada çalar
       if (h.tekrar) return; // tekrar oynatmadaki geçmiş olaylar gerçek alarm değildir (TradingView'da da çalmaz)
-      const t = TANIMLAR[g.id], yazi = `⏰ ${h.s?.ad} · ${t.kisa}: ${a[0]}`;
+      const t = TANIMLAR[g.id], yazi = `⏰ ${kacis(h.s?.ad)} · ${kacis(t.kisa)}: ${kacis(a[0])}`;
       bildirim(yazi, 10000);
       if (ayarlar.deger("sesliAlarm")) bip();
       try { if ("Notification" in window && Notification.permission === "granted") new Notification(`Gösterge alarmı: ${h.s?.ad}`, { body: `${t.kisa}: ${a[0]}` }); } catch {}
@@ -188,9 +199,9 @@ export class GostergeYoneticisi {
   ustuneEkle(h, ust, id) {
     const t = TANIMLAR[id], anahtar = Object.entries(t?.girdiler || {}).find(([, d]) => d.tip === "kaynak")?.[0];
     const cizgi = ust.sonuc?.kayit.cizgiler.find(c => !c.gorunmez);
-    if (!anahtar || !cizgi) { bildirim(!anahtar ? `${t?.ad} bir kaynak girdisi almıyor` : "Bu göstergenin üstüne eklenecek bir çizgisi yok", 3000); return; }
+    if (!anahtar || !cizgi) { bildirim(!anahtar ? `${kacis(t?.ad)} bir kaynak girdisi almıyor` : "Bu göstergenin üstüne eklenecek bir çizgisi yok", 3000); return; }
     const g = this.ekle(h, id, { girdi: { [anahtar]: `@${ust.kimlik}:${cizgi.ad}` }, ust: ust.kimlik });
-    if (g) bildirim(`${t.ad}, ${TANIMLAR[ust.id].kisa} üstüne eklendi`, 1800);
+    if (g) bildirim(`${kacis(t.ad)}, ${kacis(TANIMLAR[ust.id].kisa)} üstüne eklendi`, 1800);
   }
 
   // ---------- Gösterge satırları ----------
@@ -203,8 +214,8 @@ export class GostergeYoneticisi {
       const t = TANIMLAR[g.id]; if (!t) continue;
       const el = document.createElement("div"); el.className = "ind-satir" + (g.gorunur ? "" : " gizli"); el.dataset.uid = g.uid;
       const paramlar = Object.entries(t.girdiler).filter(([, d]) => ["sayi", "kaynak", "sembol", "zaman"].includes(d.tip) && !d.gizli).map(([k, d]) => d.tip === "kaynak" && kaynakCoz(g.girdi[k]) ? this.kaynakEtiketi(h, g.girdi[k]) : g.girdi[k]).filter(v => v !== "" && v != null).join(" ");
-      const hata = g.hata ? `<span class="ind-hata" title="${String(g.hata).replace(/"/g, "&quot;")}">⚠ hata</span>` : "";
-      el.innerHTML = `<span class="ad">${t.kisa || ""} ${a.gostergeBasliklari ? `<span style="color:var(--soluk)">${paramlar}</span>` : ""}</span>${hata}<span class="degerler"></span>
+      const hata = g.hata ? `<span class="ind-hata" title="${kacis(g.hata)}">⚠ hata</span>` : "";
+      el.innerHTML = `<span class="ad">${kacis(t.kisa)} ${a.gostergeBasliklari ? `<span style="color:var(--soluk)">${kacis(paramlar)}</span>` : ""}</span>${hata}<span class="degerler"></span>
         <span class="araclar"><button title="Göster/gizle">${g.gorunur ? "👁" : "🚫"}</button><button title="Ayarlar">⚙</button><button title="Kaynak kodu">{}</button><button title="Kaldır">✕</button><button title="Diğer">⋯</button></span>`;
       const d = el.querySelectorAll(".araclar button");
       d[0].onclick = () => { g.gorunur = !g.gorunur; this.guncelle(h, g); };
@@ -234,7 +245,7 @@ export class GostergeYoneticisi {
         const j = indeks - (c.kayma || 0), v = Array.isArray(c.seri) ? c.seri[j] : c.seri;
         const rk = opak(g.stil[c.ad]?.renk || rengiCoz(c.renk, j) || rengiCoz(c.renk, n - 1));
         const yazi = v == null || Number.isNaN(v) ? "∅" : hacimMi ? hacimYaz(v) : fiyatYaz(g, v);
-        return `<span class="deger" style="color:${rk}">${yazi}</span>`;
+        return `<span class="deger" style="color:${kacis(rk)}">${kacis(yazi)}</span>`;
       }).join(" ");
     }
   }
@@ -247,8 +258,17 @@ export class GostergeYoneticisi {
     if (t.yol) oge("{} Kaynak kodunu aç", () => this.u.editor?.ac(t.yol));
     if (t.yol?.startsWith("hazir/")) oge("⧉ Kopyasını düzenle (benim göstergelerime)", () => this.u.editor?.kopyala(t.yol));
     oge("ƒ Bu göstergenin üstüne gösterge ekle…", () => this.pencere(h, g));
-    oge("⧉ Grafiğe bir tane daha ekle", () => this.ekle(h, g.id, kopya({ girdi: g.girdi, stil: g.stil, alarm: g.alarm })));
-    if (this.u.hucreler.length > 1) oge("▦ Tüm grafiklere ekle", () => this.u.hucreler.forEach(x => x !== h && this.ekle(x, g.id, kopya({ girdi: g.girdi, stil: g.stil, alarm: g.alarm }))));
+    // Kopya üst göstergesini (RSI üstündeki SMA gibi) korur; başka grafikte olmayan "@" kaynağı kapanışa döner (R9)
+    oge("⧉ Grafiğe bir tane daha ekle", () => this.ekle(h, g.id, kopya({ girdi: g.girdi, stil: g.stil, alarm: g.alarm, ...(g.ust ? { ust: g.ust } : {}) })));
+    if (this.u.hucreler.length > 1) oge("▦ Tüm grafiklere ekle", () => {
+      let dustu = false;
+      this.u.hucreler.forEach(x => {
+        if (x === h) return;
+        const girdi = Object.fromEntries(Object.entries(g.girdi).map(([a, v]) => { const r = kaynakCoz(v); if (r && !this.liste(x).some(y => y.kimlik === r.kimlik)) { dustu = true; return [a, "close"]; } return [a, v]; }));
+        this.ekle(x, g.id, kopya({ girdi, stil: g.stil, alarm: g.alarm }));
+      });
+      if (dustu) bildirim("Bazı grafiklerde kaynak gösterge olmadığı için kaynak 'Kapanış' yapıldı", 4000);
+    });
     oge("✕ Kaldır", () => this.kaldir(h, g));
     document.body.appendChild(m);
     m.style.left = Math.min(e.clientX, innerWidth - m.offsetWidth - 8) + "px"; m.style.top = Math.min(e.clientY + 8, innerHeight - m.offsetHeight - 8) + "px";
@@ -259,7 +279,7 @@ export class GostergeYoneticisi {
     if (!this.liste(h).length) { kutu.insertAdjacentHTML("beforeend", `<div class="bos-yazi">Gösterge yok.</div>`); return; }
     for (const g of this.liste(h)) {
       const t = TANIMLAR[g.id], d = document.createElement("div"); d.className = "nesne";
-      d.innerHTML = `<span>ƒ</span><span class="ad">${t.ad}${g.girdi.sembol ? " · " + g.girdi.sembol : ""}</span><button title="Göster/gizle">${g.gorunur ? "👁" : "🚫"}</button><button title="Kaldır">🗑</button>`;
+      d.innerHTML = `<span>ƒ</span><span class="ad">${kacis(t.ad)}${g.girdi.sembol ? " · " + kacis(g.girdi.sembol) : ""}</span><button title="Göster/gizle">${g.gorunur ? "👁" : "🚫"}</button><button title="Kaldır">🗑</button>`;
       const [gz, sl] = d.querySelectorAll("button");
       gz.onclick = e => { e.stopPropagation(); g.gorunur = !g.gorunur; this.guncelle(h, g); this.u.cizimler.nesneAgaci(); };
       sl.onclick = e => { e.stopPropagation(); this.kaldir(h, g); };
@@ -273,7 +293,7 @@ export class GostergeYoneticisi {
     if (!h) return;
     let kat = "", q = "";
     const p = pencere({
-      baslik: ust ? `${TANIMLAR[ust.id]?.kisa} üstüne gösterge ekle` : "Göstergeler, metrikler ve stratejiler", genislik: 780,
+      baslik: ust ? `${kacis(TANIMLAR[ust.id]?.kisa)} üstüne gösterge ekle` : "Göstergeler, metrikler ve stratejiler", genislik: 780,
       icerik: k => {
         k.classList.add("gp");
         k.innerHTML = `<div class="gp-sol"></div><div class="gp-sag"><div style="display:flex;gap:8px;margin:8px 12px"><input class="p-yazi gp-ara" placeholder="Ara" style="flex:1"><button class="p-dugme mavi gp-yeni">{} Yeni gösterge yaz</button><button class="p-dugme gp-pine" title="TradingView'dan kopyaladığın Pine kodunu yapıştır">Pine Script yapıştır</button></div><div class="gp-liste"></div></div>`;
@@ -295,12 +315,12 @@ export class GostergeYoneticisi {
       if (kat === "sablon") {
         liste.appendChild(Object.assign(dugme("+ Bu grafiğin göstergelerini şablon olarak kaydet", async () => {
           const ad = await sor("Şablon adı"); if (!ad) return;
-          this.sablonlar[ad] = this.durum(h); kayit.yaz({ gostergeSablonlari: this.sablonlar }); bildirim(`"${ad}" kaydedildi`);
+          this.sablonlar[ad] = this.durum(h); kayit.yaz({ gostergeSablonlari: this.sablonlar }); bildirim(`"${kacis(ad)}" kaydedildi`);
         }, "ikincil"), { style: "margin:8px 16px" }));
         for (const ad of Object.keys(this.sablonlar)) {
           const d = document.createElement("div"); d.className = "gp-oge";
-          d.innerHTML = `<span>${ad}</span><small>${this.sablonlar[ad].map(x => TANIMLAR[x.ad]?.kisa).filter(Boolean).join(", ")}</small><span style="margin-left:auto" class="sil" title="Sil">✕</span>`;
-          d.onclick = e => { if (e.target.classList.contains("sil")) { delete this.sablonlar[ad]; kayit.yaz({ gostergeSablonlari: this.sablonlar }); ciz(); return; } this.hepsiniSil(h); for (const g of this.sablonlar[ad]) this.ekle(h, g.ad, g); bildirim(`"${ad}" uygulandı`); };
+          d.innerHTML = `<span>${kacis(ad)}</span><small>${kacis(this.sablonlar[ad].map(x => TANIMLAR[x.ad]?.kisa).filter(Boolean).join(", "))}</small><span style="margin-left:auto" class="sil" title="Sil">✕</span>`;
+          d.onclick = e => { if (e.target.classList.contains("sil")) { delete this.sablonlar[ad]; kayit.yaz({ gostergeSablonlari: this.sablonlar }); ciz(); return; } this.hepsiniSil(h); for (const g of this.sablonlar[ad]) this.ekle(h, g.ad, g); bildirim(`"${kacis(ad)}" uygulandı`); };
           liste.appendChild(d);
         }
         return;
@@ -312,8 +332,8 @@ export class GostergeYoneticisi {
       if (!tanimlar.length) liste.innerHTML = `<div class="bos-yazi">${kat === "benim" ? "Henüz kendi göstergen yok. Sağ üstteki “Yeni gösterge yaz” ile başlayabilirsin." : "Sonuç yok"}</div>`;
       for (const t of tanimlar) {
         const d = document.createElement("div"); d.className = "gp-oge";
-        d.innerHTML = `<span>${t.ad}</span><small>${t.panel === "alt" ? "alt panel" : "grafik üstü"}${t.kategori === "benim" ? " · benim" : ""}${t.pine ? " · Pine" : ""}</small>`;
-        d.onclick = () => { if (ust) { p.kapat(true); this.ustuneEkle(h, ust, t.id); return; } this.ekle(h, t.id); bildirim(`${t.ad} eklendi`, 1500); };
+        d.innerHTML = `<span>${kacis(t.ad)}</span><small>${t.panel === "alt" ? "alt panel" : "grafik üstü"}${t.kategori === "benim" ? " · benim" : ""}${t.pine ? " · Pine" : ""}</small>`;
+        d.onclick = () => { if (ust) { p.kapat(true); this.ustuneEkle(h, ust, t.id); return; } this.ekle(h, t.id); bildirim(`${kacis(t.ad)} eklendi`, 1500); };
         liste.appendChild(d);
       }
     };
@@ -341,7 +361,7 @@ export class GostergeYoneticisi {
         else if (d.tip === "onay") { satir(k, "", onayKutusu(v, ayarla, d.ad)); continue; }
         else if (d.tip === "zaman") el = secim([["", "Grafikle aynı"], ...TF_GRUPLARI.flatMap(x => x[1]).map(x => [x, TF[x].ad])], v, ayarla);
         else el = yaziGir(v, x => ayarla(d.tip === "sembol" ? x.toUpperCase() : x), { genislik: 220 });
-        satir(k, d.ad || ad, el);
+        satir(k, kacis(d.ad || ad), el);
         if (d.ipucu) satir(k, "", Object.assign(document.createElement("span"), { className: "p-ek", textContent: d.ipucu }));
       }
     } });
@@ -355,32 +375,32 @@ export class GostergeYoneticisi {
         if (typeof c.renk !== "string") den.push(dugme("↺ Çok renkli", () => { delete s.renk; yenile(); }, "ikincil"));
         den.push(kalinlikSec(s.kalinlik ?? c.kalinlik, x => { s.kalinlik = x; yenile(); }), secim(CIZGI_STILLERI, s.stil || c.stil, x => { s.stil = x; yenile(); }));
         den.push(secim([["duz", "━ Düz"], ["kesik", "╍ Kesik"], ["noktali", "┅ Noktalı"]], s.cizgiStil || c.cizgiStil, x => { s.cizgiStil = x; yenile(); }));
-        satir(k, c.ad, ...den);
+        satir(k, kacis(c.ad), ...den);
       }
       if (kay.yataylar.length) baslik(k, "Seviyeler");
       for (const y of kay.yataylar) {
         const s = (g.stil[y.ad] ||= {});
-        satir(k, y.ad, onayKutusu(!s.gizli, x => { s.gizli = !x; yenile(); }), sayiGir(s.deger ?? y.deger, x => { s.deger = x; yenile(); }, { adim: 0.1, genislik: 90 }), renkSec(s.renk || y.renk, x => { s.renk = x; yenile(); }),
+        satir(k, kacis(y.ad), onayKutusu(!s.gizli, x => { s.gizli = !x; yenile(); }), sayiGir(s.deger ?? y.deger, x => { s.deger = x; yenile(); }, { adim: 0.1, genislik: 90 }), renkSec(s.renk || y.renk, x => { s.renk = x; yenile(); }),
           secim([["kesik", "╍ Kesik"], ["duz", "━ Düz"], ["noktali", "┅ Noktalı"]], s.cizgiStil || y.cizgiStil, x => { s.cizgiStil = x; yenile(); }));
       }
       const dolgular = kay.dolgular.filter(d => !gorulen.has(d.ad) && gorulen.add(d.ad));
       if (dolgular.length) baslik(k, "Dolgular");
-      for (const d of dolgular) { const s = (g.stil[d.ad] ||= {}); satir(k, d.ad, onayKutusu(!s.gizli, x => { s.gizli = !x; yenile(); }), renkSec(s.renk || (typeof d.renk === "string" ? d.renk : "rgba(41,98,255,0.1)"), x => { s.renk = x; yenile(); })); }
+      for (const d of dolgular) { const s = (g.stil[d.ad] ||= {}); satir(k, kacis(d.ad), onayKutusu(!s.gizli, x => { s.gizli = !x; yenile(); }), renkSec(s.renk || (typeof d.renk === "string" ? d.renk : "rgba(41,98,255,0.1)"), x => { s.renk = x; yenile(); })); }
       const sekiller = kay.sekiller.filter(d => !gorulen.has(d.ad) && gorulen.add(d.ad));
       if (sekiller.length) baslik(k, "Şekiller");
-      for (const d of sekiller) { const s = (g.stil[d.ad] ||= {}); satir(k, d.ad, onayKutusu(!s.gizli, x => { s.gizli = !x; yenile(); }), renkSec(s.renk || (typeof d.renk === "string" ? d.renk : "#2962ff"), x => { s.renk = x; yenile(); })); }
+      for (const d of sekiller) { const s = (g.stil[d.ad] ||= {}); satir(k, kacis(d.ad), onayKutusu(!s.gizli, x => { s.gizli = !x; yenile(); }), renkSec(s.renk || (typeof d.renk === "string" ? d.renk : "#2962ff"), x => { s.renk = x; yenile(); })); }
     } });
     sekmeler.push({ ad: "Alarmlar", ciz: k => {
-      const kay = K(), mesajlar = [...new Set((kay?.alarmlar || []).map(a => a.mesaj))];
+      const kay = K(), mesajlar = [...new Set([...(t.pineAlarmlar || []), ...(kay?.alarmlar || []).map(a => a.anahtar || a.mesaj)])];  // Pine alarmları koşul o an doğru olmasa da listelenir (R23)
       if (!mesajlar.length) { k.innerHTML = `<div class="bos-yazi">Bu gösterge alarm koşulu tanımlamıyor.<br>Kodda <code>ciz.alarm(koşul, "mesaj")</code> ile eklenebilir.</div>`; return; }
       baslik(k, "Koşul gerçekleşince haber ver (son çubukta, çubuk başına bir kez)");
       for (const m of mesajlar) satir(k, "", onayKutusu(!!g.alarm[m], x => { g.alarm[m] = x; }, m));
     } });
     sekmeler.push({ ad: "Görünürlük", ciz: k => { satir(k, "", onayKutusu(g.gorunur, x => { g.gorunur = x; yenile(); }, "Grafikte göster")); } });
     const p = pencere({
-      baslik: t.ad, genislik: 640, sekmeler,
+      baslik: kacis(t.ad), genislik: 640, sekmeler,
       altSol: k => {
-        k.appendChild(dugme("Varsayılanlar", () => { g.girdi = Object.fromEntries(Object.entries(t.girdiler).map(([a, d]) => [a, d.v])); g.stil = {}; yenile(); setTimeout(() => p.sekmeAc(0), 80); }, "ikincil"));
+        k.appendChild(dugme("Varsayılanlar", () => { g.girdi = Object.fromEntries(Object.entries(t.girdiler).map(([a, d]) => [a, d.tip === "kaynak" && kaynakCoz(g.girdi[a]) ? g.girdi[a] : d.v])); g.stil = {}; yenile(); setTimeout(() => p.sekmeAc(0), 80); }, "ikincil"));  // üstteki göstergenin kaynağı korunur (R10)
         if (t.yol) k.appendChild(dugme("{} Kaynak kodu", () => { p.kapat(true); this.u.kaydet(); this.u.editor?.ac(t.yol); }, "ikincil"));
       },
       tamam: () => { this.guncelle(h, g); },

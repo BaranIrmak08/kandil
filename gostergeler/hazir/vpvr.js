@@ -12,7 +12,9 @@ export default {
       for (let i = i0; i <= i1; i++) {
         const v = mum.volume[i] || 0, a = mum.high[i] - mum.low[i] || boy;
         for (let j = Math.max(0, Math.floor((mum.low[i] - dus) / boy)); j <= Math.min(n - 1, Math.floor((mum.high[i] - dus) / boy)); j++) {
-          const lo = dus + j * boy, ort = Math.max(0, Math.min(lo + boy, mum.high[i]) - Math.max(lo, mum.low[i])) || a, pay = v * ort / a;
+          const lo = dus + j * boy; let ort = Math.max(0, Math.min(lo + boy, mum.high[i]) - Math.max(lo, mum.low[i]));
+          if (!ort) { if (mum.high[i] !== mum.low[i]) continue; ort = a; }  // yedek yalnızca tek fiyatlı mumda; yoksa hacim iki kez sayılıyordu (R18)
+          const pay = v * ort / a;
           if (mum.close[i] >= mum.open[i]) u[j] += pay; else d[j] += pay;
         }
       }

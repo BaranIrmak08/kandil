@@ -10,6 +10,16 @@ function pineDenBize(tf) {
   return b === "S" ? n + "s" : b === "D" ? n + "d" : b === "W" ? n + "w" : b === "M" ? n + "M" : n % 60 === 0 ? n / 60 + "h" : n + "m";
 }
 const tfMs = k => +k.slice(0, -1) * MS[k.slice(-1)];
+// Dış çubuğun bitişi: sonraki çubuğun açılışı biliniyorsa o. Yoksa takvimle: ay sabit 30 gün değil (31 günlük ayda son gün
+// tam ay görünüyordu, R3) ve MT5 aylık mumu önceki ayın son günü 21:00/22:00 UTC'de açılır (P3-ek). Ay ve haftada yaz saati
+// ve kurum saati farkına karşı 3 saat pay: çubuk erken "kapandı" sayılıp geleceği göstermesin.
+function cubukBitis(t, kod, sonraki) {
+  if (sonraki != null) return sonraki;
+  const b = kod.slice(-1), n = parseInt(kod) || 1;
+  if (b === "M") { const d = new Date(t + 3 * 864e5), bas = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1) + (t - bas) + 3 * 36e5; }
+  if (b === "w") return t + n * MS.w + 36e5;
+  return t + tfMs(kod);
+}
 const sembolAdi = t => String(t || "").replace(/^[^:]*:/, "").trim();
 const cevrilmis = new Map(); // kod -> transpiledFn (aynı kodu tekrar tekrar çevirmemek için)
 
@@ -27,16 +37,26 @@ class Kaynak extends BaseProvider {
     if (sDate) n = Math.ceil(((eDate || Date.now()) - sDate) / ms) + 2;
     n = Math.max(1, Math.min(5000, n));
     let v = await this.getir(ad, kod, n, eDate ? Math.floor(eDate / 1000) + 1 : null);
-    if (sinir && v.length && v.at(-1).t + ms > sinir) {
-      // Tekrar noktasında oluşmakta olan çubuk: kaynaktaki tamamlanmış hâli geleceği içerir, o ana kadarki mumlardan kur
+    if (sinir) v = v.filter(x => x.t < sinir);  // sınırda açılan çubuk tamamen gelecektir
+    if (sinir && v.length && cubukBitis(v.at(-1).t, kod, null) > sinir) {
+      // Tekrar noktasında oluşmakta olan çubuk: kaynaktaki tamamlanmış hâli geleceği içerir, o ana kadarki mumlardan kur.
+      // Aynı sembolde grafiğin kendi çubukları (hepsi sınırdan önce kapanmış); başka sembolde sınırdan önce KAPANMIŞ
+      // 1 saatlik ve 1 dakikalık mumlar (grafik zaman dilimindeki dış mum sınırı aşabiliyordu, R2)
       const son = v.at(-1);
-      const kucuk = ad === this.ana.sembol
-        ? this.ana.mumlar.filter(x => x.openTime >= son.t && x.openTime < sinir).map(x => ({ t: x.openTime, o: x.open, h: x.high, l: x.low, c: x.close, v: x.volume }))
-        : (await this.getir(ad, this.ana.tf, Math.ceil(ms / tfMs(this.ana.tf)) + 2, Math.floor(sinir / 1000))).filter(x => x.t >= son.t && x.t < sinir);
+      let kucuk;
+      if (ad === this.ana.sembol) {
+        kucuk = this.ana.mumlar.filter(x => x.openTime >= son.t && x.openTime < sinir).map(x => ({ t: x.openTime, o: x.open, h: x.high, l: x.low, c: x.close, v: x.volume }));
+      } else {
+        const al = async (k, a, b) => b > a ? (await this.getir(ad, k, Math.ceil((b - a) / tfMs(k)) + 2, Math.floor((b - 1) / 1000))).filter(x => x.t >= a && x.t + tfMs(k) <= b) : [];
+        const saatler = await al("1h", son.t, sinir);
+        kucuk = saatler.length ? [...await al("1m", son.t, saatler[0].t), ...saatler, ...await al("1m", saatler.at(-1).t + 36e5, sinir)] : await al("1m", son.t, sinir);
+        kucuk.sort((x, y) => x.t - y.t);
+      }
       v = v.slice(0, -1);
-      if (kucuk.length) v.push({ t: son.t, o: kucuk[0].o, h: Math.max(...kucuk.map(x => x.h)), l: Math.min(...kucuk.map(x => x.l)), c: kucuk.at(-1).c, v: kucuk.reduce((a, x) => a + x.v, 0) });
+      if (kucuk.length) v.push({ t: son.t, o: kucuk[0].o, h: Math.max(...kucuk.map(x => x.h)), l: Math.min(...kucuk.map(x => x.l)), c: kucuk.at(-1).c, v: kucuk.reduce((a, x) => a + (x.v || 0), 0) });
     }
-    return v.filter(x => !sDate || x.t >= sDate).map(x => ({ openTime: x.t, open: x.o, high: x.h, low: x.l, close: x.c, volume: x.v, closeTime: x.t + ms, quoteAssetVolume: 0, numberOfTrades: 0, takerBuyBaseAssetVolume: 0, takerBuyQuoteAssetVolume: 0, ignore: 0 }));
+    // closeTime: sonraki çubuğun açılışı ya da takvimle (ay 30 gün değil, R3)
+    return v.filter(x => !sDate || x.t >= sDate).map((x, i, d) => ({ openTime: x.t, open: x.o, high: x.h, low: x.l, close: x.c, volume: x.v, closeTime: Math.min(d[i + 1]?.t ?? Infinity, cubukBitis(x.t, kod, null)), quoteAssetVolume: 0, numberOfTrades: 0, takerBuyBaseAssetVolume: 0, takerBuyQuoteAssetVolume: 0, ignore: 0 }));
   }
   async getir(ad, kod, n, bitis) {
     const q = new URLSearchParams({ s: ad, tf: kod, n }); if (bitis) q.set("bitis", bitis);

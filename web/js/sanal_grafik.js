@@ -16,7 +16,9 @@ export class SanalKatman {
     this.degerler = {};         // "hesap:sembol" -> { veri, zaman, istek }
     addEventListener("mousemove", e => this.surukleHareket(e));
     addEventListener("mouseup", e => this.surukleBitir(e));
-    addEventListener("keydown", e => { if (e.key === "Escape" && this.surukle) { this.surukle = null; } }, true);
+    const iptal = () => { if (this.surukle) { this.surukle = null; document.body.classList.remove("sanal-surukleniyor"); } };  // imleç ve seçim takılı kalmasın (P10)
+    addEventListener("keydown", e => { if (e.key === "Escape") iptal(); }, true);
+    addEventListener("blur", iptal);  // Alt+Tab'da mouseup kaçarsa çizgi fareyi izlemesin (P9)
     const kare = () => { try { this.ciz(); } catch (e) { console.warn("Sanal katman:", e); } requestAnimationFrame(kare); };
     requestAnimationFrame(kare);
   }
@@ -34,10 +36,18 @@ export class SanalKatman {
     }
     return k.veri || null;
   }
+  // Bırakılan seviye kâr al mı? Ölçüt pozisyonun kapanacağı tarafın anlık fiyatı (uzunda bid, kısada ask): kâra geçmiş
+  // pozisyonda girişin üstüne bırakılan kâr kilitleme stopu "kâr al" sanılıp reddediliyordu (P14)
+  karTarafi(p, yeni) {
+    const f = this.s.hamFiyat?.(p.sembol) || {}, ref = p.yon === "al" ? (f.b ?? f.p) : (f.a ?? f.p);
+    const r = Number.isFinite(ref) ? ref : p.giris;
+    return (yeni - r) * (p.yon === "al" ? 1 : -1) > 0;
+  }
   karYazisi(sembol, giris, seviye, yon, miktar) {
     const d = this.deger(sembol), h = this.s.hesap;
     if (!d || seviye == null) return "";
-    const k = (seviye - giris) * (yon === "al" ? 1 : -1) * miktar * d.deger;
+    // USDJPY tipi paritede K/Z seviyenin kendisiyle çevrilir (sunucu gibi, P21)
+    const k = (d.karTabanli && seviye ? (seviye - giris) * d.sozlesme / seviye : (seviye - giris) * d.deger) * (yon === "al" ? 1 : -1) * miktar;
     const bakiye = this.s.durum?.ozet?.bakiye || h.bakiye;
     return `${isaretli(k, 2, " " + h.para)} (${isaretli(k / bakiye * 100, 2, "%")})`;
   }
@@ -54,8 +64,8 @@ export class SanalKatman {
         anahtar: "p:" + p.id, fiyat: p.giris, renk: RENK[p.yon], kesik: false, spec: p.spec,
         etiket: `${p.yon === "al" ? "Alış" : "Satış"} ${+p.miktar.toFixed(8)} ${birim}`, kar: kar == null ? "" : isaretli(kar, 2, " " + (this.s.hesap?.para || "")), karRenk: kar,
         ipucu: "Sürükle: kâr yönüne bırakırsan kâr al, zarar yönüne bırakırsan zarar kes oluşur",
-        surukleYeni: yeni => { const kz = (yeni - p.giris) * (p.yon === "al" ? 1 : -1) > 0; return { tur: kz ? "tp" : "sl", etiket: kz ? "Kâr al" : "Zarar kes", renk: kz ? RENK.tp : RENK.sl, kar: this.karYazisi(sembol, p.giris, yeni, p.yon, p.miktar) }; },
-        birak: yeni => { const kz = (yeni - p.giris) * (p.yon === "al" ? 1 : -1) > 0; return api("/pozisyon", "PUT", { id: p.id, [kz ? "tp" : "sl"]: yeni }); },
+        surukleYeni: yeni => { const kz = this.karTarafi(p, yeni); return { tur: kz ? "tp" : "sl", etiket: kz ? "Kâr al" : "Zarar kes", renk: kz ? RENK.tp : RENK.sl, kar: this.karYazisi(sembol, p.giris, yeni, p.yon, p.miktar) }; },
+        birak: yeni => { const kz = this.karTarafi(p, yeni); return api("/pozisyon", "PUT", { id: p.id, [kz ? "tp" : "sl"]: yeni }); },
         kapat: () => api("/pozisyon", "POST", { id: p.id }), kapatIpucu: "Pozisyonu kapat (piyasa fiyatından)",
       });
       for (const t of ["sl", "tp"]) if (p[t] != null) ogeler.push({
@@ -215,6 +225,7 @@ export class SanalKatman {
   // ---------- Sürükleme ----------
   surukleHareket(e) {
     const s = this.surukle; if (!s) return;
+    if (!(e.buttons & 1)) { this.surukle = null; document.body.classList.remove("sanal-surukleniyor"); return; }  // (P9)
     const h = s.h, yer = h.k.getSize("candle_pane", "main"); if (!yer) return;
     if (!s.hareketli && Math.abs(e.clientY - s.y0) < 3) return;
     s.hareketli = true;
@@ -241,7 +252,8 @@ export class SanalKatman {
     const liste = h.k.getDataList(), n = liste.length; if (!n) return;
     const r = h.k.getVisibleRange(), bs = h.k.getBarSpace();
     const islemler = d.gecmis.filter(i => i.sembol === sembol);
-    const imza = [r.from, r.to, bs.bar, Y(liste[n - 1].close), Y(liste[n - 1].close * 1.01), yer.width, yer.height, ox, oy, n, liste[0].timestamp, islemler.length, islemler[0]?.id].join("|");
+    if (!islemler.length) { if (svg.childNodes.length) svg.innerHTML = ""; k.imza = ""; return; }  // önceki sembolün okları kalmasın (P23)
+    const imza = [sembol, h.tf, r.from, r.to, bs.bar, Y(liste[n - 1].close), Y(liste[n - 1].close * 1.01), yer.width, yer.height, ox, oy, n, liste[0].timestamp, islemler.length, islemler[0]?.id].join("|");
     if (imza === k.imza) return;
     k.imza = imza;
     Object.assign(svg.style, { left: ox + "px", top: oy + "px", width: yer.width + "px", height: yer.height + "px" });

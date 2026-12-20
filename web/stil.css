@@ -249,6 +249,9 @@ input, select, textarea { font: inherit; }
 #tf-yaz { position: fixed; left: 50%; top: 40%; transform: translate(-50%, -50%); z-index: 90; background: var(--panel); border-radius: 8px; box-shadow: var(--golge); padding: 16px; display: flex; flex-direction: column; gap: 8px; }
 #tf-yaz input { background: var(--zemin); border: 1px solid var(--mavi); border-radius: 6px; color: var(--yazi); font-size: 22px; padding: 6px 12px; width: 220px; outline: none; }
 #tf-yaz small { color: var(--soluk); }
+.pasif-perde { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 300; display: flex; align-items: center; justify-content: center; }
+.pasif-kutu { background: var(--panel); padding: 22px 26px; border-radius: 8px; box-shadow: var(--golge); max-width: 420px; text-align: center; }
+.pasif-kutu p { color: var(--soluk); line-height: 1.5; margin: 10px 0 16px; }
 .acilis-hatasi { position: fixed; left: 50%; top: 40%; transform: translateX(-50%); background: var(--kirmizi); color: #fff; padding: 14px 20px; border-radius: 6px; z-index: 200; }
 .ipucu-kutu { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 12; background: var(--panel); border: 1px solid var(--cizgi); padding: 6px 12px; border-radius: 4px; font-size: 12px; pointer-events: none; }
 #araclar .dugme.gecici, .arac-grup > .dugme.gecici { color: #f7a600; background: var(--ustune); }

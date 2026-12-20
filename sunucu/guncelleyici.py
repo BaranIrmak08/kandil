@@ -76,11 +76,22 @@ def dosyalar(kok):
         yield g
 
 
+PROGRAM_KLASORLERI = ("sunucu/", "web/", "gostergeler/hazir/", "testler/")
+
+
 def dosyalari_degistir(yeni, kok, yedek):
     """yeni klasörün dosyalarını kok'a yazar. Var olanın eski hâli yedek'e kopyalanır; bir hata olursa o ana kadar
-    yazılanlar geri alınır ve hata yükseltilir. (değişen, eklenen) sayısını döndürür."""
-    degisen, eklenen = [], []
+    yazılanlar geri alınır ve hata yükseltilir. Yeni sürümde olmayan program dosyaları (adı değişen hazır gösterge,
+    kaldırılmış modül) yedeğe taşınır (L17). (değişen, eklenen) sayısını döndürür."""
+    degisen, eklenen, kaldirilan = [], [], []
+    yeniler = set(dosyalar(yeni))
     try:
+        for g in dosyalar(kok):
+            if g.startswith(PROGRAM_KLASORLERI) and g not in yeniler:
+                (yedek / g).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(kok / g, yedek / g)
+                (kok / g).unlink()
+                kaldirilan.append(g)
         for g in dosyalar(yeni):
             hedef = kok / g
             if hedef.exists():
@@ -91,14 +102,21 @@ def dosyalari_degistir(yeni, kok, yedek):
                 eklenen.append(g)
             hedef.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(yeni / g, hedef)
-    except Exception:
-        for g in degisen:
+    except Exception as hata:
+        geri_alinamayan = []  # yutulmuyor: kullanıcıya hangi dosyaların karışık kaldığı ve yedeğin yeri söylenir (L19)
+        for g in degisen + kaldirilan:
             try:
                 shutil.copyfile(yedek / g, kok / g)
             except Exception:
-                pass
+                geri_alinamayan.append(g)
         for g in eklenen:
-            (kok / g).unlink(missing_ok=True)
+            try:
+                (kok / g).unlink(missing_ok=True)
+            except Exception:
+                geri_alinamayan.append(g)
+        if geri_alinamayan:
+            raise RuntimeError(f"{hata}. Geri alınamayan dosyalar: {', '.join(geri_alinamayan[:10])}"
+                               f"{' …' if len(geri_alinamayan) > 10 else ''}. Eski dosyaların yedeği: {yedek}") from hata
         raise
     return len(degisen), len(eklenen)
 
@@ -109,9 +127,22 @@ def paketleri_kur(requirements, gunluk=print):
     if python.name.lower() == "pythonw.exe" and (python.parent / "python.exe").exists():
         python = python.parent / "python.exe"
     gunluk("Python paketleri kuruluyor:", requirements)
-    s = subprocess.run([str(python), "-m", "pip", "install", "-r", str(requirements)], capture_output=True, text=True,
-                       timeout=900, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    calis = lambda dosya: subprocess.run([str(python), "-m", "pip", "install", "-r", str(dosya)], capture_output=True, text=True,
+                                         timeout=900, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    s = calis(requirements)
     if s.returncode != 0:
+        # MetaTrader5 isteğe bağlı: bu Python için tekerleği yoksa (ARM64, çok yeni sürüm) pip hiçbir paketi kurmuyordu.
+        # MT5 satırı olmadan yeniden denenir; program yalnızca Binance ile çalışır (L3)
+        satirlar = requirements.read_text(encoding="utf-8").splitlines()
+        cekirdek = [x for x in satirlar if not x.strip().lower().startswith("metatrader5")]
+        if len(cekirdek) != len(satirlar):
+            gecici = requirements.with_name("requirements-cekirdek.txt")
+            gecici.write_text("\n".join(cekirdek) + "\n", encoding="utf-8")
+            s2 = calis(gecici)
+            gecici.unlink(missing_ok=True)
+            if s2.returncode == 0:
+                gunluk("MetaTrader5 paketi kurulamadı (bu Python için yok olabilir); öteki paketler kuruldu, MT5 verisi kapalı kalır")
+                return
         raise RuntimeError("Python paketleri kurulamadı:\n" + (s.stderr or s.stdout or "")[-1500:])
 
 

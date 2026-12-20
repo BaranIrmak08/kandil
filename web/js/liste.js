@@ -1,7 +1,7 @@
 // Sağdaki izleme listesi: canlı fiyat, değişim, sürükleyerek sıralama, kaldırma, sağ tık menüsü.
 // Birden fazla liste (başlıktaki açılır menü) ve renkli bayraklar (TradingView'daki gibi: bir sembolün tek bayrağı
 // olur, her renk kendi "bayraklı listesini" oluşturur). Listeler sunucuda veri/semboller.json içinde tutulur.
-import { sayi, isaretli, ikonHtml, menuKapat, disariKapat, menuAc, kayit } from "./yardim.js";
+import { sayi, isaretli, ikonHtml, menuKapat, disariKapat, menuAc, kayit, kacis } from "./yardim.js";
 import { sor, bildirim, pencere } from "./pencere.js";
 
 function onayla(baslik, yazi, evet = "Sil") {
@@ -59,7 +59,7 @@ export class Liste {
       el.className = "satir"; el.dataset.s = s.ad; el.title = s.aciklama || ""; el.draggable = true;
       const sonraki = semboller[i + 1];
       if (sonraki && (sonraki.tur || sonraki.kaynak) !== (s.tur || s.kaynak)) el.classList.add("grup-sonu");
-      el.innerHTML = `<span class="bayrak" title="Bayrak koy / kaldır (Alt+Enter)">${BAYRAK_SVG}</span><span class="ad">${ikonHtml(s.ad)}<span class="ad-yazi">${s.ad}</span><span class="nokta" title="Piyasa kapalı" hidden></span></span>
+      el.innerHTML = `<span class="bayrak" title="Bayrak koy / kaldır (Alt+Enter)">${BAYRAK_SVG}</span><span class="ad">${ikonHtml(s.ad)}<span class="ad-yazi">${kacis(s.ad)}</span><span class="nokta" title="Piyasa kapalı" hidden></span></span>
         <span class="fiyat"></span><span class="deg"></span><span class="yuzde"></span><button class="kaldir" title="${this.bayrakliMi() ? "Bayrağı kaldır" : "Listeden kaldır"}">✕</button>`;
       el.onclick = e => { if (!e.target.closest(".kaldir, .bayrak")) this.secildi(s.ad); };
       el.querySelector(".bayrak").onclick = e => { e.stopPropagation(); this.bayrakDegistir(s.ad); };
@@ -87,7 +87,7 @@ export class Liste {
   baslikCiz() {
     if (!this.secici) return;
     const lb = this.lb, b = lb.secili.startsWith("b:") ? this.renk(lb.secili.slice(2)) : null;
-    this.secici.innerHTML = `${b ? `<span class="bayrak-ikon" style="color:${b.renk}">${BAYRAK_SVG}</span>` : ""}<span class="secici-ad">${this.seciliAd()}</span><span class="ok">▾</span>`;
+    this.secici.innerHTML = `${b ? `<span class="bayrak-ikon" style="color:${b.renk}">${BAYRAK_SVG}</span>` : ""}<span class="secici-ad">${kacis(this.seciliAd())}</span><span class="ok">▾</span>`;
     this.secici.title = "Listeyi değiştir, yeni liste oluştur, içe aktar";
   }
 
@@ -118,7 +118,7 @@ export class Liste {
       const baslik = y => { const b = document.createElement("div"); b.className = "baslik"; b.textContent = y; m.appendChild(b); };
       const ayrac = () => { const a = document.createElement("div"); a.className = "ayrac-yatay"; m.appendChild(a); };
       baslik("Listelerim");
-      for (const l of lb.listeler) oge(`<span class="isaret">${l.id === lb.secili ? "✓" : ""}</span>${l.ad}<span class="kisayol">${l.n}</span>`, () => this.islem({ islem: "sec", id: l.id }), l.id === lb.secili ? "secili" : "");
+      for (const l of lb.listeler) oge(`<span class="isaret">${l.id === lb.secili ? "✓" : ""}</span>${kacis(l.ad)}<span class="kisayol">${l.n}</span>`, () => this.islem({ islem: "sec", id: l.id }), l.id === lb.secili ? "secili" : "");
       ayrac(); baslik("Bayraklı listeler");
       for (const b of lb.bayrak_renkleri) oge(`<span class="isaret">${"b:" + b.id === lb.secili ? "✓" : ""}</span><span class="bayrak-ikon" style="color:${b.renk}">${BAYRAK_SVG}</span>${b.ad} bayraklı<span class="kisayol">${b.n || ""}</span>`, () => this.islem({ islem: "sec", id: "b:" + b.id }), "b:" + b.id === lb.secili ? "secili" : "");
       ayrac();
@@ -172,7 +172,7 @@ export class Liste {
     const digerleri = this.lb.listeler.filter(l => l.id !== this.lb.secili);
     if (digerleri.length) {
       ayrac();
-      for (const l of digerleri.slice(0, 10)) oge(`＋ "${l.ad}" listesine ekle`, () => this.baskaListeyeEkle(l.id, ad));
+      for (const l of digerleri.slice(0, 10)) oge(`＋ "${kacis(l.ad)}" listesine ekle`, () => this.baskaListeyeEkle(l.id, ad));
     }
     ayrac();
     oge("↑ En üste taşı", () => this.uyg.listeSirala([ad, ...this.adlar.filter(a => a !== ad)]));

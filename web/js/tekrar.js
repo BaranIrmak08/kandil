@@ -33,6 +33,7 @@ export class Tekrar {
   }
 
   secimModu() {
+    if (this.secimde) this.secimBitir();  // ikinci basışta önceki ipucu kutusu kalmasın (P11)
     this.durdur();
     this.secimde = true;
     this.cizgi?.remove();
@@ -76,13 +77,14 @@ export class Tekrar {
   }
 
   ileri() {
-    if (!this.tam || this.secimde) return;
+    if (!this.tam || this.secimde || this.bekle || document.querySelector(".pencere-arka")) return;  // (P17)
     if (this.i >= this.tam.length - 1) { this.durdur(); bildirim("Tekrar oynatma sona geldi"); return; }
     this.i++;
     let m = this.tam[this.i];
     if (this.h.tip === "heikin_ashi") m = heikinAshi([m], heikinAshi(this.tam.slice(Math.max(0, this.i - 200), this.i)).at(-1))[0];
     this.h.canli?.(m);
     this.u.sanal?.tekrarMum(this, this.tam[this.i]); // ham mum (Heikin Ashi değil) tekrar hesabına
+    if (this.u.aktif === this.h) this.u.baslikYaz?.();  // pencere başlığı tekrar fiyatıyla (S10)
     if (!this.h.imlecUstunde) this.h.gosterge();
   }
 

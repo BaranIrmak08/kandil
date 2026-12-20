@@ -1,6 +1,6 @@
 // Sanal işlem (paper trading) arayüzü: alt panel, hesaplar, emir penceresi, grafikteki Al/Sat düğmeleri.
 // Motor sunucuda çalışır (sunucu/sanal.py); emirler pencere kapalıyken de takip edilir. Hiçbir yere gerçek emir gitmez.
-import { kayit, sayi, isaretli, TF } from "./yardim.js";
+import { kayit, sayi, isaretli, TF, yerelSayi, yereldenUtc } from "./yardim.js";
 import { pencere, baslik, satir, secim, sayiGir, yaziGir, dugme, bildirim, sor, onayKutusu } from "./pencere.js";
 import { ayarlar } from "./ayarlar.js";
 import * as veri from "./veri.js";
@@ -10,7 +10,7 @@ import { istatistikCiz, gunlukCiz, csvIndir } from "./sanal_rapor.js";
 async function api(yol, yontem = "GET", govde) {
   const r = await fetch("/api/sanal" + yol, { method: yontem, headers: govde ? { "Content-Type": "application/json" } : {}, body: govde ? JSON.stringify(govde) : undefined });
   const v = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(v.hata || "İşlem yapılamadı");
+  if (!r.ok) throw Object.assign(new Error(v.hata || "İşlem yapılamadı"), { durum: r.status });
   return v;
 }
 const SINIFLAR = [["forex", "Forex"], ["metal", "Metaller (altın, gümüş)"], ["endeks", "Endeksler"], ["enerji", "Enerji (petrol, gaz)"], ["hisse", "Hisseler"], ["kripto", "Kripto"]];
@@ -48,17 +48,27 @@ export class SanalIslem {
     await this.yenile();
   }
   // Grafikteki çizgilerden gelen istekler: gönder, sonra durumu tazele
-  async istek(yol, yontem, govde) { const v = await api(yol, yontem, govde); await this.yenile(); return v; }
+  async istek(yol, yontem, govde) { const v = await this.api(yol, yontem, govde); await this.yenile(); return v; }
+  // Tekrar hesabında emir, kapatma ve SL/TP istekleri önce mum kuyruğunu bekler: hızlı tekrarda geride kalmış fiyattan dolmasın (P2)
+  async api(yol, yontem, govde) {
+    if (this.hesap?.tur === "tekrar" && this._tekrarKuyruk) await this._tekrarKuyruk.catch(() => {});
+    return api(yol, yontem, govde);
+  }
 
   // ---------- Veri ----------
   get hesap() { return this.hesaplar.find(h => h.id === this.hesapId) || null; }
   async yenile() {
+    const no = (this._yenileNo = (this._yenileNo || 0) + 1);
     try {
       const l = await api("");
+      if (no !== this._yenileNo) return;  // daha yeni bir yenileme başladı (P7)
       this.hesaplar = l.hesaplar; this.varsayilanMaliyet = l.varsayilanMaliyet;
       this.telafiGoster(l);
       if (!this.hesap) this.hesapId = this.hesaplar[0]?.id || null;
-      this.durum = this.hesapId ? await api("/durum?hesap=" + this.hesapId) : null;
+      const hid = this.hesapId;
+      const durum = hid ? await api("/durum?hesap=" + hid) : null;
+      if (no !== this._yenileNo || hid !== this.hesapId) return;  // hesap bu arada değiştiyse eski yanıt paneli ezmesin
+      this.durum = durum;
     } catch (e) { console.warn("Sanal işlem:", e); }
     this.ciz();
   }
@@ -123,7 +133,7 @@ export class SanalIslem {
       if (cok && o.cevrimdisi) continue;
       if (!o.mesaj || !["doldu", "kapandi", "sifirlandi", "marjinCagrisi", "suresi doldu", "hata"].includes(o.tip) && !(o.tip === "iptal" && o.mesaj.includes("dolamadı")) && !(o.tip === "emir" && o.mesaj.includes("tetiklendi"))) continue;
       const h = this.hesaplar.find(x => x.id === o.hesap);
-      bildirim(`💼 ${h && this.hesaplar.length > 1 ? h.ad + ": " : ""}${o.mesaj}`, o.tip === "kapandi" ? 6000 : 3500);
+      bildirim(`💼 ${h && this.hesaplar.length > 1 ? kacis(h.ad) + ": " : ""}${kacis(o.mesaj)}`, o.tip === "kapandi" ? 6000 : 3500);
     }
     clearTimeout(this._yz); this._yz = setTimeout(() => this.yenile(), 80);
   }
@@ -184,7 +194,13 @@ export class SanalIslem {
       </div>
       <div class="sp-govde"></div>`;
     const sec = this.el.querySelector(".sp-hesap");
-    sec.onchange = () => { if (sec.value === "__yeni") { sec.value = h.id; this.hesapPenceresi(); } else this.hesapSec(sec.value); };
+    sec.onchange = () => {
+      if (sec.value === "__yeni") { sec.value = h.id; this.hesapPenceresi(); return; }
+      // Tekrar sürerken hesap değişirse mumlar başka hesaba gidiyor ya da atlanıyordu (P1)
+      const tk = this.u.hucreler?.find(x => x.tekrar && !x.tekrar.sanalYok && x.tekrar.hesapId && x.tekrar.hesapId !== sec.value)?.tekrar;
+      if (tk) { sec.value = h.id; bildirim("⚠ Tekrar oynatma sürerken hesap değiştirilemez. Önce tekrardan çık (✕ Çık).", 5000); return; }
+      this.hesapSec(sec.value);
+    };
     this.el.querySelector(".sp-ayar").onclick = () => this.hesapPenceresi(h);
     this.el.querySelector(".sp-emir").onclick = () => this.emirPenceresi({});
     this.el.querySelector(".sp-hepsi").onclick = async () => {
@@ -261,12 +277,13 @@ export class SanalIslem {
     try {
       if (this.sekme === "pozisyonlar") {
         const p = d.pozisyonlar.find(x => x.id === id); if (!p) return;
-        if (islem === "kapat") await api("/pozisyon", "POST", { id });
-        else if (islem === "basabas") await api("/pozisyon", "POST", { id, islem: "basabas", ofset: 0 });
-        else if (islem === "cevir") await api("/pozisyon", "POST", { id, islem: "cevir" });
+        if (islem === "kapat") await this.api("/pozisyon", "POST", { id });
+        else if (islem === "basabas") await this.api("/pozisyon", "POST", { id, islem: "basabas", ofset: 0 });
+        else if (islem === "cevir") await this.api("/pozisyon", "POST", { id, islem: "cevir" });
         else if (islem === "kismi") {
-          const m = await sor(`Kapatılacak miktar (${p.spec.kaynak === "mt5" ? "lot" : p.spec.birim}, en fazla ${+p.miktar.toFixed(8)})`, String(+(p.miktar / 2).toFixed(8)));
-          if (m) await api("/pozisyon", "POST", { id, miktar: m.replace(",", ".") });
+          const adim = p.spec.adim || p.spec.min || 0.01, yarim = Math.max(p.spec.min || adim, Math.floor(p.miktar / 2 / adim + 1e-9) * adim);  // adıma yuvarlı öneri (P22)
+          const m = await sor(`Kapatılacak miktar (${p.spec.kaynak === "mt5" ? "lot" : p.spec.birim}, en fazla ${+p.miktar.toFixed(8)})`, String(+Math.min(yarim, p.miktar).toFixed(8)));
+          if (m) { const x = yerelSayi(m); if (x == null) { bildirim("⚠ Miktar anlaşılmadı: " + kacis(m), 4000); return; } await this.api("/pozisyon", "POST", { id, miktar: x }); }
         } else this.slTpPenceresi(p, false);
       } else {
         const e = d.emirler.find(x => x.id === id); if (!e) return;
@@ -347,12 +364,12 @@ export class SanalIslem {
       },
       altSol: h ? k => {
         k.appendChild(dugme("Sıfırla", async () => {
-          const b = await sor(`"${h.ad}" sıfırlansın mı? Bütün pozisyonlar, emirler ve geçmiş silinir. Başlangıç bakiyesi:`, String(h.baslangic));
+          const b = await sor(`"${kacis(h.ad)}" sıfırlansın mı? Bütün pozisyonlar, emirler ve geçmiş silinir. Başlangıç bakiyesi:`, String(h.baslangic));
           if (b == null) return;
-          try { await api("/sifirla", "POST", { id: h.id, baslangic: b.replace(",", ".") }); p.kapat(true); } catch (e) { bildirim("⚠ " + e.message, 5000); }
+          try { const x = yerelSayi(b); if (x == null || x <= 0) throw new Error("Başlangıç bakiyesi anlaşılmadı: " + b); await api("/sifirla", "POST", { id: h.id, baslangic: x }); p.kapat(true); } catch (e) { bildirim("⚠ " + e.message, 5000); }
         }, "ikincil"));
         k.appendChild(dugme("Hesabı sil", async () => {
-          const ad = await sor(`"${h.ad}" kalıcı olarak silinecek (geçmişiyle birlikte). Onaylamak için hesap adını yaz:`);
+          const ad = await sor(`"${kacis(h.ad)}" kalıcı olarak silinecek (geçmişiyle birlikte). Onaylamak için hesap adını yaz:`);
           if (ad == null) return;
           if (ad.trim() !== h.ad.trim()) { bildirim("Ad eşleşmedi, silinmedi", 3000); return; }
           try { await api("/hesap?id=" + h.id, "DELETE"); this.hesapId = null; p.kapat(true); this.yenile(); } catch (e) { bildirim("⚠ " + e.message, 5000); }
@@ -363,7 +380,7 @@ export class SanalIslem {
           try {
             const r = h ? await api("/hesap", "PUT", { ...v, id: h.id }) : await api("/hesap", "POST", v);
             p.kapat(true);
-            if (!h) { this.hesapSec(r.hesap.id); if (!this.acik) this.panelAcKapa(true); bildirim(`💼 "${r.hesap.ad}" oluşturuldu`); }
+            if (!h) { this.hesapSec(r.hesap.id); if (!this.acik) this.panelAcKapa(true); bildirim(`💼 "${kacis(r.hesap.ad)}" oluşturuldu`); }
             else this.yenile();
           } catch (e) { bildirim("⚠ " + e.message, 5000); }
         })();
@@ -405,6 +422,10 @@ export class SanalIslem {
   // Tekrar başlayınca: tekrar hesabı seçili değilse en son kullanılan tekrar hesabına geç (çıkınca önceki hesaba dönülür),
   // hesabın saatini tekrarın başlangıç çubuğuna getir. Mumlar sırayla (kuyrukla) sunucudaki motora gider.
   async tekrarBasladi(tk) {
+    tk.bekle = true;  // "saat ileride" penceresi ve hesap seçimi sürerken Shift+→ ilerlemesin (P17)
+    try { return await this.tekrarBasladi_(tk); } finally { tk.bekle = false; }
+  }
+  async tekrarBasladi_(tk) {
     tk.sanalYok = false;
     let h = this.hesap?.tur === "tekrar" ? this.hesap : null;
     if (!h) {
@@ -412,14 +433,15 @@ export class SanalIslem {
       if (!aday) { bildirim("💼 Tekrarda sanal işlem için panelden bir tekrar hesabı oluştur (Yeni hesap → Tür: Tekrar)", 7000); tk.sanalYok = true; this.tekrarFiyatYaz(tk); return; }
       if (this._oncekiHesap == null) this._oncekiHesap = this.hesapId;
       await this.hesapSec(aday.id); h = this.hesap || aday;
-      bildirim(`💼 Tekrarda işlem: "${aday.ad}" hesabı seçildi`, 3500);
+      bildirim(`💼 Tekrarda işlem: "${kacis(aday.ad)}" hesabı seçildi`, 3500);
     }
+    tk.hesapId = h.id;  // mumlar yalnızca bu hesaba gider (P1)
     const bar = tk.tam[tk.i], saat = h.tekrar?.zaman;
     if (saat != null && bar.timestamp <= saat) {
       const secim_ = await this.tekrarGeriSor(h, bar.timestamp);
       if (secim_ === "izle") { tk.sanalYok = true; this.tekrarFiyatYaz(tk); return; }
-      if (secim_ === "yeni") { tk.sanalYok = true; this.hesapPenceresi(); return; }
-      try { await api("/sifirla", "POST", { id: h.id }); await this.yenile(); h = this.hesap; } catch (e) { bildirim("⚠ " + e.message, 5000); tk.sanalYok = true; return; }
+      if (secim_ === "yeni") { tk.sanalYok = true; this.tekrarFiyatYaz(tk); this.hesapPenceresi(); return; }  // (S11)
+      try { await api("/sifirla", "POST", { id: h.id }); await this.yenile(); h = this.hesap; tk.hesapId = h.id; } catch (e) { bildirim("⚠ " + e.message, 5000); tk.sanalYok = true; this.tekrarFiyatYaz(tk); return; }
     }
     // Açık pozisyon / emir varsa aradaki mumlar da işlenir (grafikte yüklü olduğu kadar); yoksa saat başlangıca atlar
     const acik = this.durum && (this.durum.pozisyonlar.length || this.durum.emirler.length);
@@ -445,21 +467,41 @@ export class SanalIslem {
       });
     });
   }
+  // Mumun süresi: sonraki mumun açılışı biliniyorsa onunla sınırlı. MT5 aylık mumu önceki ayın son günü 21:00/22:00 UTC'de
+  // açıldığı için "UTC ayı" 2–3 saat çıkıyordu; W1'de yaz saati haftası 167 saat olduğu için sonraki hafta atlanıyordu (P3)
   tekrarSure(tk, m) {
-    if (tk.h.tf === "1M") { const d = new Date(m.timestamp); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) - m.timestamp; }
-    return TF[tk.h.tf]?.ms || 60000;
+    const i = tk.tam ? tk.tam.indexOf(m) : -1, sonraki = i >= 0 ? tk.tam[i + 1] : null;
+    const tf = TF[tk.h.tf], ms = tf?.ms || 60000;
+    let sure = ms;
+    if (tk.h.tf.endsWith("M")) {
+      const n = parseInt(tk.h.tf) || 1, d = new Date(m.timestamp + 3 * 864e5);  // mumun asıl ayı (açılış önceki aya taşabiliyor)
+      const bas = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1), fark = m.timestamp - bas;
+      sure = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1) + fark - m.timestamp;
+    }
+    if (sonraki && sonraki.timestamp > m.timestamp) sure = Math.min(sure, sonraki.timestamp - m.timestamp);
+    return sure;
   }
   tekrarMum(tk, m) {
-    if (tk.sanalYok || this.hesap?.tur !== "tekrar" || !tk.h.s) { this.tekrarFiyatYaz(tk); return; }
+    if (tk.sanalYok || !tk.hesapId || !tk.h.s) { this.tekrarFiyatYaz(tk); return; }
     this.tekrarGonder(tk, [m]);
   }
   tekrarGonder(tk, mumlar) {
-    const h = this.hesap, sembol = tk.h.s?.ad; if (!h || h.tur !== "tekrar" || !sembol || !mumlar.length) return this._tekrarKuyruk;
-    const govde = { hesap: h.id, sembol, sure: this.tekrarSure(tk, mumlar.at(-1)), mumlar: mumlar.map(m => ({ t: m.timestamp, o: m.open, h: m.high, l: m.low, c: m.close })) };
+    const h = this.hesaplar.find(x => x.id === tk.hesapId) || null, sembol = tk.h.s?.ad;
+    if (!h || h.tur !== "tekrar" || !sembol || !mumlar.length) return this._tekrarKuyruk;
+    const govde = { hesap: h.id, sembol, sure: this.tekrarSure(tk, mumlar.at(-1)),
+      mumlar: mumlar.map(m => ({ t: m.timestamp, o: m.open, h: m.high, l: m.low, c: m.close, d: this.tekrarSure(tk, m) })) };
     this._tekrarKuyruk = (this._tekrarKuyruk || Promise.resolve()).then(async () => {
       if (tk.sanalYok) return;
       try {
-        const r = await api("/tekrar/mum", "POST", govde);
+        let r;
+        for (let deneme = 0; ; deneme++) {
+          try { r = await api("/tekrar/mum", "POST", govde); break; }
+          catch (e) { if (e.durum !== 503 || deneme >= 30) throw e; await new Promise(c => setTimeout(c, 2000)); }  // telafi bitince yeniden (K17)
+        }
+        if (r.atlanan && !tk._atlamaUyarisi) {
+          tk._atlamaUyarisi = true;
+          bildirim(`⚠ ${r.atlanan} mum işlenmedi: bu tekrar hesabının saati ileride (aynı hesabı başka bir grafik daha ileriden oynatıyor). Emirler ve SL/TP bu grafikte işlemez; her grafiğe ayrı tekrar hesabı aç.`, 9000);
+        }
         const hh = this.hesaplar.find(x => x.id === h.id); if (hh) hh.tekrar = r.tekrar;
         if (this.hesapId === h.id) { this.anlik({ ozetler: { [h.id]: r.ozet } }); this.ozetYaz(); }
         this.tekrarFiyatYaz(tk);
@@ -534,7 +576,9 @@ export class SanalIslem {
   }
   // 1 lotun giriş → çıkış net sonucu (gidiş-dönüş komisyon dahil), hesap parasıyla
   lotSonucu(dg, komisyonTur, yon, giris, cikis) {
-    return (cikis - giris) * (yon === "al" ? 1 : -1) * dg.deger - this.komisyonFiyatta(dg, komisyonTur, giris) - this.komisyonFiyatta(dg, komisyonTur, cikis);
+    // USDJPY tipi paritede sunucu K/Z'yi çıkış fiyatıyla çevirir; o anki orta fiyatla hesap kaybı eksik gösteriyordu (P21)
+    const ham = dg.karTabanli && cikis ? (cikis - giris) * dg.sozlesme / cikis : (cikis - giris) * dg.deger;
+    return ham * (yon === "al" ? 1 : -1) - this.komisyonFiyatta(dg, komisyonTur, giris) - this.komisyonFiyatta(dg, komisyonTur, cikis);
   }
   // Risk hesabı: zarar keste kaybedilecek tutar (gidiş-dönüş komisyon dahil) riske eşit olacak miktar, adıma aşağı yuvarlı
   riskMiktari({ riskTutar, giris, sl, yon, dg, komisyonTur, spec }) {
@@ -614,7 +658,8 @@ export class SanalIslem {
         const sureSec = secim([["gtc", "İptal edilene kadar"], ["gun", "Gün sonuna kadar"], ["tarih", "Tarih-saate kadar"]], v.sure, x => { v.sure = x; ciz(); });
         const tarih = Object.assign(document.createElement("input"), { type: "datetime-local", className: "p-yazi", value: v.bitis || "" });
         tarih.oninput = () => (v.bitis = tarih.value);
-        satir(govde, "Süre", sureSec, v.sure === "tarih" ? tarih : null);
+        const tzAd = Object.assign(document.createElement("span"), { className: "p-ek", textContent: ayarlar.deger("saatDilimi") });
+        satir(govde, "Süre", sureSec, v.sure === "tarih" ? tarih : null, v.sure === "tarih" ? tzAd : null);
       }
       const modSec = secim([["miktar", `Miktar (${birim})`], ["yuzde", "Risk: hesabın %'si"], ["tutar", `Risk: tutar (${h.para})`]], v.mod, x => { v.mod = x; kayit.yaz({ sanalMiktarModu: x }); ciz(); });
       const deger = v.mod === "miktar" ? v.miktar : v.risk[v.mod];
@@ -694,7 +739,7 @@ export class SanalIslem {
       }
       const g = govde.querySelector(".emir-gonder");
       if (g) {
-        g.disabled = !!r.hata;
+        g.disabled = !!r.hata || gonderiliyor;
         const turAd = { limit: "limit ", stop: "stop ", stoplimit: "stop-limit " }[v.tur];
         g.textContent = `${v.yon === "al" ? "Al" : "Sat"} ${m ? +(+m).toFixed(8) : "—"} ${birim} ${sembol} · ${v.tur === "piyasa" ? "piyasa (" + (anlikFiyat() != null ? sayi(anlikFiyat(), ond) : "—") + ")" : turAd + (v.fiyat != null ? sayi(v.fiyat, ond) : "—") + (v.tur === "stoplimit" && v.limitFiyat != null ? " → " + sayi(v.limitFiyat, ond) : "")}`;
       }
@@ -703,7 +748,9 @@ export class SanalIslem {
       for (const a of ["sl", "tp"]) { const el = govde.querySelector(".tahmin-" + a); if (el) el.textContent = v[a + "Acik"] ? tahmin(v[a]) : ""; }
       fiyatYaz();
     }
+    let gonderiliyor = false;
     const gonderF = async () => {
+      if (gonderiliyor) return;  // çift tıklama iki pozisyon açıyordu (P15)
       const r = hesapla();
       if (r.hata) { govde.querySelector(".emir-hata").textContent = "⚠ " + r.hata; return; }
       if (v.sure === "tarih" && v.tur !== "piyasa" && !v.bitis) { govde.querySelector(".emir-hata").textContent = "⚠ Bitiş tarihini seç"; return; }
@@ -711,15 +758,17 @@ export class SanalIslem {
       const govdeV = { hesap: h.id, sembol, yon: v.yon, tur: v.tur, miktar: r.miktar, fiyat: v.tur === "piyasa" ? null : v.fiyat,
         sl: v.slAcik ? v.sl : null, tp: v.tpAcik ? v.tp : null, not: v.not, etiket: v.etiket,
         limitFiyat: v.tur === "stoplimit" ? v.limitFiyat : null, sure: v.tur === "piyasa" ? "gtc" : v.sure,
-        bitis: v.sure === "tarih" && v.bitis ? new Date(v.bitis).getTime() : null,
+        bitis: v.sure === "tarih" && v.bitis ? yereldenUtc(v.bitis, ayarlar.deger("saatDilimi")) : null,
         takip: v.takipAcik ? { mesafe: v.takip.mesafe, baslama: v.takip.baslama || null } : null,
         tplar: v.tplar.filter(t => t.fiyat && t.oran) };
+      gonderiliyor = true; const dg_ = govde.querySelector(".emir-gonder"); if (dg_) dg_.disabled = true;
       try {
-        await api("/emir", "POST", govdeV);
+        await this.api("/emir", "POST", govdeV);
         if (v.mod === "miktar") this.miktarKaydet(sembol, +v.miktar);
         p.kapat(true);
         this.yenile();
-      } catch (e) { const el = govde.querySelector(".emir-hata"); if (el) el.textContent = "⚠ " + e.message; else bildirim("⚠ " + e.message, 6000); }
+      } catch (e) { const el = govde.querySelector(".emir-hata"); if (el) el.textContent = "⚠ " + e.message; else bildirim("⚠ " + kacis(e.message), 6000); }
+      finally { gonderiliyor = false; fiyatYaz(); }
     };
     p = pencere({
       baslik: `Sanal emir · ${kacis(sembol)} · ${kacis(h.ad)}`, genislik: 600,
@@ -775,6 +824,7 @@ export class SanalIslem {
         tplar.push({ fiyat: +(onceki + g * 0.003 * (x.yon === "al" ? 1 : -1)).toFixed(ond), oran: tplar.length ? 25 : 50 }); tpCiz();
       }, "ikincil"));
     };
+    const ilkTplar = JSON.stringify(tplar.map(t => [t.fiyat, t.oran])), ilk = {};
     pencere({
       baslik: `${kacis(x.sembol)} · ${x.yon === "al" ? "Alış" : "Satış"} ${miktarYaz(x.miktar, x.spec)} · ${emirMi ? "emri değiştir" : "zarar kes / kâr al"}`, genislik: 560,
       icerik: k => {
@@ -789,13 +839,23 @@ export class SanalIslem {
         satir(k, "Takip eden stop", kutu("mesafe", x.takip?.mesafe), kutu("baslama", x.takip?.baslama));
         kutular.mesafe.placeholder = "mesafe (boş = kapalı)"; kutular.baslama.placeholder = "başlama (isteğe bağlı)";
         tpKutu = document.createElement("div"); k.appendChild(tpKutu); tpCiz();
+        for (const [a, el] of Object.entries(kutular)) ilk[a] = el.value;
       },
       tamam: () => {
-        const oku = ad => { const y = kutular[ad]?.value.trim().replace(",", "."); return !y || Number.isNaN(+y) ? null : +y; };
-        const mesafe = oku("mesafe");
-        const govde = { id: x.id, sl: oku("sl"), tp: oku("tp"), takip: mesafe ? { mesafe, baslama: oku("baslama") } : null, tplar: tplar.filter(t => t.fiyat && t.oran) };
-        if (emirMi) { govde.fiyat = oku("fiyat"); if (x.tur === "stoplimit") govde.limitFiyat = oku("limitFiyat"); }
-        api(emirMi ? "/emir" : "/pozisyon", "PUT", govde).then(() => this.yenile(), e => bildirim("⚠ " + e.message, 6000));
+        // Geçersiz yazı ("1,08,20") kutuda boş görünüp SL'yi sessizce siliyordu (P19)
+        const bozuk = Object.entries(kutular).find(([, el]) => el.validity?.badInput);
+        if (bozuk) { bildirim("⚠ Sayı anlaşılmadı: kutudaki değeri düzelt", 4000); bozuk[1].focus(); return false; }
+        const oku = ad => yerelSayi(kutular[ad]?.value);
+        const degisti = ad => kutular[ad] && kutular[ad].value !== ilk[ad];
+        // Yalnızca kullanıcının değiştirdiği alanlar gider: pencere açıkken dolan kademe ya da takibin taşıdığı zarar kes
+        // eski hâliyle geri yazılıp ikinci kez kapanmasın (P20)
+        const govde = { id: x.id };
+        if (degisti("sl")) govde.sl = oku("sl");
+        if (degisti("tp")) govde.tp = oku("tp");
+        if (degisti("mesafe") || degisti("baslama")) { const mesafe = oku("mesafe"); govde.takip = mesafe ? { mesafe, baslama: oku("baslama") } : null; }
+        if (JSON.stringify(tplar.map(t => [t.fiyat, t.oran])) !== ilkTplar) govde.tplar = tplar.filter(t => t.fiyat && t.oran);
+        if (emirMi) { if (degisti("fiyat")) govde.fiyat = oku("fiyat"); if (x.tur === "stoplimit" && degisti("limitFiyat")) govde.limitFiyat = oku("limitFiyat"); }
+        this.api(emirMi ? "/emir" : "/pozisyon", "PUT", govde).then(() => this.yenile(), e => bildirim("⚠ " + kacis(e.message), 6000));
       },
     });
   }

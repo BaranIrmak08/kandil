@@ -41,7 +41,7 @@ export async function istatistikCiz(kutu, S) {
   } catch (e) { kutu.innerHTML = `<div class="sp-bos">⚠ ${kacis(e.message)}</div>`; return; }
   if (S.sekme !== "istatistik") return;
   const g = ist.genel, P = h.para;
-  const secenekler = (liste, secili, bos) => `<option value="">${bos}</option>` + liste.map(x => `<option ${x === secili ? "selected" : ""}>${kacis(x)}</option>`).join("");
+  const secenekler = (liste, secili, bos) => `<option value="">${bos}</option>` + liste.map(x => `<option value="${kacis(x)}" ${x === secili ? "selected" : ""}>${kacis(x)}</option>`).join("");
   const tumEtiketler = (S._etiketler ||= new Set()); ist.kirilim.etiket.forEach(k => tumEtiketler.add(k.ad));
   const tumSemboller = (S._semboller ||= new Set()); ist.kirilim.sembol.forEach(k => tumSemboller.add(k.ad));
   const kart = (ad, deger, sinif = "", ipucu = "") => `<div class="ist-kart" title="${kacis(ipucu)}"><small>${ad}</small><b class="${sinif}">${deger}</b></div>`;
@@ -91,8 +91,10 @@ function egriCiz(kutu, ist, P, simdi = Date.now()) {
   if (b.length < 2 && v.length < 2) { kutu.innerHTML = `<div class="sp-bos soluk">Eğri için henüz yeterli veri yok.</div>`; return; }
   const W = 1000, H = 200, sol = 70, alt = 22;
   const hepsi = [...b, ...v];
-  const t0 = Math.min(...hepsi.map(x => x[0])), t1 = Math.max(...hepsi.map(x => x[0]), simdi || 0);
-  let y0 = Math.min(...hepsi.map(x => x[1])), y1 = Math.max(...hepsi.map(x => x[1]));
+  // Spread (...dizi) 150 bin noktada RangeError veriyordu: döngüyle (P16)
+  let t0 = Infinity, t1 = simdi || -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const [t, y] of hepsi) { if (t < t0) t0 = t; if (t > t1) t1 = t; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  const enDusuk = y0, enYuksek = y1;
   if (y1 - y0 < 1e-9) { y0 -= 1; y1 += 1; }
   const pay = (y1 - y0) * 0.08; y0 -= pay; y1 += pay;
   const X = t => sol + (t - t0) / ((t1 - t0) || 1) * (W - sol - 8), Y = y => 6 + (1 - (y - y0) / (y1 - y0)) * (H - alt - 6);
@@ -110,7 +112,7 @@ function egriCiz(kutu, ist, P, simdi = Date.now()) {
     ${vd ? `<path d="${vd}" fill="none" stroke="#ff9800" stroke-width="1.5" vector-effect="non-scaling-stroke"/>` : ""}
   </svg>
   <div class="ist-egri-yazi"><span><i style="background:#2962ff"></i>Bakiye</span>${v.length ? `<span><i style="background:#ff9800"></i>Varlık (açık pozisyonlarla)</span>` : ""}<span><i style="background:#787b86"></i>Başlangıç ${para(bas, P)}</span>
-    <span class="soluk">${zaman(t0)} → ${zaman(t1)} · en düşük ${para(Math.min(...hepsi.map(x => x[1])))} · en yüksek ${para(Math.max(...hepsi.map(x => x[1])))}</span></div>`;
+    <span class="soluk">${zaman(t0)} → ${zaman(t1)} · en düşük ${para(enDusuk)} · en yüksek ${para(enYuksek)}</span></div>`;
 }
 
 // ---------- Günlük ----------

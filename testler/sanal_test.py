@@ -927,6 +927,13 @@ def test_mt5_karsilastirma():
     except Exception:
         print("  (MT5 kütüphanesi yok, karşılaştırma atlandı)")
         return
+    # mt5.initialize() kapalı terminali GÖRÜNÜR açar: yalnızca terminal zaten açıksa ya da istenirse bağlan
+    import subprocess
+    acik = "terminal64.exe" in subprocess.run(["tasklist", "/FI", "IMAGENAME eq terminal64.exe"],
+                                              capture_output=True, text=True, errors="replace").stdout
+    if not (acik or os.environ.get("GRAFIK_TEST_MT5") == "1"):
+        print("  (MT5 kapalı; açmamak için karşılaştırma atlandı. Açtırmak için GRAFIK_TEST_MT5=1)")
+        return
     if not mt5.initialize():
         print("  (MT5 açık değil, karşılaştırma atlandı)")
         return
@@ -1137,6 +1144,233 @@ def test_tekrar_kalicilik_ve_stop_out():
     ol = m2.tekrar_mumlar(tek["id"], "EURUSD", EURUSD, [mum(t0 + DK, 1.1, 1.1, 1.090, 1.091)], DK)
     kontrol("tekrarda stop out (1000 $, 0,8 lot, 100 pip zarar)", any(o.get("tip") == "kapandi" and "Stop out" in o.get("mesaj", "") for o in ol), [o.get("mesaj") for o in ol])
 
+
+# ---------- 20 Ara 2026 düzeltmeleri (inceleme-2026-12-07.md, M1): her test hatayı yeniden üretir ----------
+EURGBP = {"kaynak": "mt5", "sinif": "forex", "hesapModu": 0, "sozlesme": 100000.0, "min": 0.01, "max": 100.0, "adim": 0.01, "tick": 0.00001, "nokta": 0.00001,
+          "ondalik": 5, "karPara": "GBP", "marjinPara": "EUR", "tabanPara": "EUR", "birim": "lot"}
+
+
+def test_d_k1_k3_kur_eksigi_digerlerini_durdurmaz():
+    m, p = yeni_motor()
+    a = m.hesap_olustur(ad="A", para="USD", maliyet=SIFIR)
+    b = m.hesap_olustur(ad="B", para="GBP", maliyet=SIFIR)
+    p.ayarla("EURGBP", 0.85000, 0.85000)
+    p.kurlar[("GBP", "USD")] = 1.27; p.kurlar[("EUR", "USD")] = 1.08
+    pa, _ = m.emir_ver(a["id"], "EURGBP", EURGBP, "al", "piyasa", 0.1, sl=0.84900)
+    pb, _ = m.emir_ver(b["id"], "EURGBP", EURGBP, "al", "piyasa", 0.1, sl=0.84900)
+    p.kurlar.clear()  # A'nın GBP → USD kuru artık yok
+    p.ayarla("EURGBP", 0.84800, 0.84800)
+    try:
+        m.fiyat_geldi("EURGBP"); hata = None
+    except Exception as e:
+        hata = e
+    kontrol("K3: kur eksikliği fiyat_geldi'yi düşürmez", hata is None, hata)
+    kontrol("K3: B hesabının zarar kesi yine işler", pb["id"] not in m.pozisyonlar)
+    kontrol("K1: A'nın pozisyonu kur gelene kadar bekler (kaybolmaz)", pa["id"] in m.pozisyonlar)
+    p.kurlar[("GBP", "USD")] = 1.27; p.kurlar[("EUR", "USD")] = 1.08
+    m.fiyat_geldi("EURGBP")
+    kontrol("K1: kur gelince A da kapanır", pa["id"] not in m.pozisyonlar)
+
+
+def test_d_k2_kur_yokken_emir_iptal_edilmez():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", para="USD", maliyet=SIFIR)
+    p.ayarla("EURGBP", 0.85000, 0.85000)
+    e, _ = m.emir_ver(h["id"], "EURGBP", EURGBP, "al", "limit", 0.1, fiyat=0.84900)
+    p.ayarla("EURGBP", 0.84890, 0.84890)
+    ol = m.fiyat_geldi("EURGBP")
+    kontrol("K2: kur yokken tetiklenen limit emir silinmez", e["id"] in m.emirler, [o.get("mesaj") for o in ol])
+    p.kurlar[("GBP", "USD")] = 1.27; p.kurlar[("EUR", "USD")] = 1.08
+    m.fiyat_geldi("EURGBP")
+    kontrol("K2: kur gelince emir dolar", e["id"] not in m.emirler and any(x["sembol"] == "EURGBP" for x in m.pozisyonlar.values()))
+
+
+def test_d_k15_usd_disi_hesapta_kripto():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="EUR", para="EUR", maliyet=SIFIR)
+    p.ayarla("BTCUSDT", 50000.0, 50000.0)
+    p.kurlar[("EUR", "USD")] = 1.10
+    try:
+        poz, _ = m.emir_ver(h["id"], "BTCUSDT", BTC_SPOT, "al", "piyasa", 0.01); hata = None
+    except Hata as e:
+        poz, hata = None, e
+    kontrol("K15: EUR hesapta BTCUSDT alışı açılır (USDT = USD, USD → EUR kuru)", poz is not None, hata)
+    if poz:
+        p.ayarla("BTCUSDT", 51000.0, 51000.0)
+        kar = m.ozet(h["id"])["pozisyonlar"][poz["id"]]["kar"]
+        kontrol("K15: 0,01 BTC × 1000 USDT = 10 USD = 9,09 EUR", yakin(kar, 10 / 1.10, 1e-3), kar)
+
+
+def test_d_k8_telafide_canli_fiyat_kullanilmaz():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", maliyet=SIFIR)
+    p.ayarla("EURUSD", 1.10000, 1.10000)
+    m.emir_ver(h["id"], "EURUSD", EURUSD, "al", "piyasa", 0.1)
+    p.ayarla("EURUSD", 1.20000, 1.20000)  # "bugünün" fiyatı (gelecek)
+    t0 = p.t + 10 * DK
+    m.telafi_basla({"EURUSD": [mum(t0 - DK, 1.1, 1.1, 1.1, 1.1005), mum(t0, 1.1, 1.1, 1.1, 1.1)]}, bas=t0)
+    f = m.fiyat(h, "EURUSD", EURUSD)
+    m.telafi_adim(); m.telafi_bitir()
+    kontrol("K8: telafinin başında fiyat, telafiden önceki son mumdan (canlıdan değil)", f is not None and yakin(f[0], 1.1005), f)
+
+
+def test_d_k12_pozisyon_acilmadan_onceki_dip_kapatmaz():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", maliyet=SIFIR)
+    t0 = (p.t // DK + 1) * DK
+    p.t = t0 + 30000
+    p.ayarla("EURUSD", 1.10000, 1.10000)
+    poz, _ = m.emir_ver(h["id"], "EURUSD", EURUSD, "al", "piyasa", 0.1, sl=1.09000)
+    # Aynı dakikanın mumu: 20. saniyede (pozisyondan önce) dip 1.08
+    m.telafi({"EURUSD": [mum(t0, 1.1, 1.1, 1.08, 1.1, 0.0)]})
+    kontrol("K12: pozisyon açılmadan önceki dip zarar kesi tetiklemez", poz["id"] in m.pozisyonlar)
+
+
+def test_d_k4_k19_fonlama_ve_swap_sayaclari():
+    p = SwapPiyasa(); m = Motor(":memory:", p)
+    h = m.hesap_olustur(ad="V", maliyet=SIFIR)
+    sinir = SALI + 8 * 3600000
+    p.t = sinir - 30000
+    p.ayarla("BTCUSDT.P", 50000.0, 50000.0)
+    poz, _ = m.emir_ver(h["id"], "BTCUSDT.P", BTC_VADELI, "al", "piyasa", 0.1)
+    p.t = sinir + 1000; m.zaman_gecti()  # oran henüz yok
+    kontrol("K4: oran yokken fonlama dönemi atlanmaz", m.pozisyonlar[poz["id"]]["sonFonlama"] < sinir)
+    p.fon["BTCUSDT.P"] = 0.0001
+    p.t = sinir + 60000; m.zaman_gecti()
+    kontrol("K4: oran gelince o dönemin fonlaması alınır (−0,5 USD)", yakin(m.pozisyonlar[poz["id"]]["swap"], -0.5), m.pozisyonlar[poz["id"]]["swap"])
+    s = m.hesap_olustur(ad="SwapKapali", maliyet=SIFIR, swap=False)
+    p.t = SALI + 10 * 3600000
+    p.ayarla("EURUSD", 1.10000, 1.10010)
+    u, _ = m.emir_ver(s["id"], "EURUSD", EURUSD, "al", "piyasa", 1.0)
+    p.t = SALI + 21 * GUN + 60000; m.zaman_gecti()
+    m.hesap_guncelle(s["id"], {"swap": True})
+    p.t += 1000; m.zaman_gecti()
+    kontrol("K19: swap kapalıyken geçen 21 gece açılınca bir anda kesilmez", m.pozisyonlar[u["id"]]["swap"] == 0, m.pozisyonlar[u["id"]]["swap"])
+
+
+def test_d_k5_sifirlamada_gecersiz_baslangic():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", baslangic=5000)
+    for d in ("0", "-5", "abc", "nan", "inf"):
+        kontrol(f"K5: '{d}' reddedilir", hata_verir(lambda: m.hesap_sifirla(h["id"], d)))
+    kontrol("K5: reddedilen değer bellekte kalmaz", m.hesaplar[h["id"]]["baslangic"] == 5000.0)
+    m.hesap_sifirla(h["id"], "7500")
+    kontrol("K5: geçerli değer atanır", m.hesaplar[h["id"]]["bakiye"] == 7500.0)
+
+
+def test_d_k10_ters_cevir_yarim_kalmaz():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", baslangic=1500, maliyet=SIFIR)
+    p.ayarla("EURUSD", 1.10000, 1.10000)
+    poz, _ = m.emir_ver(h["id"], "EURUSD", EURUSD, "al", "piyasa", 1.0)
+    p.ayarla("EURUSD", 1.09000, 1.09000)  # −1000: kapanınca varlık 500, ters 1 lot için 1090 gerekir
+    kontrol("K10: marjin yetmiyorsa ters çevirme reddedilir", hata_verir(lambda: m.pozisyon_cevir(poz["id"])))
+    kontrol("K10: reddedilince pozisyon kapanmaz", poz["id"] in m.pozisyonlar and m.hesaplar[h["id"]]["bakiye"] == 1500.0)
+
+
+def test_d_k23_bayat_fiyatla_marjin():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", maliyet=SIFIR)
+    p.ayarla("EURUSD", 1.10000, 1.10000)
+    poz, _ = m.emir_ver(h["id"], "EURUSD", EURUSD, "al", "piyasa", 1.0)
+    m.fiyat_geldi("EURUSD")
+    p.f.pop("EURUSD")  # fiyat kesildi (hafta sonu, MT5 kopuk)
+    d = m._hesap_durumu(h)
+    kontrol("K23: fiyatı kesilen pozisyonun marjini son bilinen fiyatla sayılır", not d["eksik"] and d["kullanilan"] > 0 and d["seviye"] is not None, d)
+
+
+def test_d_k24_k26_kademeli_kar_al():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", maliyet=SIFIR)
+    p.ayarla("EURUSD", 1.10000, 1.10000)
+    poz, _ = m.emir_ver(h["id"], "EURUSD", EURUSD, "al", "piyasa", 0.05, tplar=[{"fiyat": 1.10100, "oran": 50}, {"fiyat": 1.10200, "oran": 50}])
+    p.ayarla("EURUSD", 1.10150, 1.10150); m.fiyat_geldi("EURUSD")
+    p.ayarla("EURUSD", 1.10250, 1.10250); m.fiyat_geldi("EURUSD")
+    kontrol("K26: %50 + %50 kademeden sonra 0,01 lot açık kalmaz", poz["id"] not in m.pozisyonlar, m.pozisyonlar.get(poz["id"], {}).get("miktar"))
+    nedenler = sorted(i["neden"] for i in m.gecmis(h["id"]))
+    kontrol("K24: kademeler günlükte tp1 ve tp2", nedenler == ["tp1", "tp2"], nedenler)
+
+
+def test_d_k25_ilk_risk():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", maliyet=SIFIR)
+    p.ayarla("EURUSD", 1.10000, 1.10000)
+    t, _ = m.emir_ver(h["id"], "EURUSD", EURUSD, "al", "piyasa", 1.0, takip={"mesafe": 0.001})
+    kontrol("K25: yalnız takip eden stopla açılan işlemin ilk riski var (100 USD)", yakin(m.pozisyonlar[t["id"]].get("ilkRisk"), 100.0, 1e-6), m.pozisyonlar[t["id"]].get("ilkRisk"))
+    s, _ = m.emir_ver(h["id"], "EURUSD", EURUSD, "al", "piyasa", 1.0)
+    p.ayarla("EURUSD", 1.10500, 1.10500)
+    m.pozisyon_degistir(s["id"], sl=1.10200)  # kâr tarafına sonradan konan zarar kes
+    kontrol("K25: kâr tarafındaki sonradan zarar kes ilk risk sayılmaz", not m.pozisyonlar[s["id"]].get("ilkRisk"))
+
+
+def test_d_k27_dusus_bakiye_varlik_karismaz():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", maliyet=maliyet(forex={"komisyon": 2.5}))
+    p.ayarla("EURUSD", 1.10000, 1.10000)
+    m.emir_ver(h["id"], "EURUSD", EURUSD, "al", "piyasa", 1.0)
+    p.ayarla("EURUSD", 1.10800, 1.10800)
+    m.varlik_kaydet()
+    m.emir_ver(h["id"], "EURUSD", EURUSD, "al", "piyasa", 1.0)  # açık pozisyon varken 2,5 komisyon
+    dd = m.istatistik(h["id"])["genel"]["enBuyukDusus"]["para"]
+    kontrol("K27: komisyon yüzünden 800 $'lık sahte düşüş görünmez", dd < 10, dd)
+
+
+def test_d_k28_suresi_dolan_emir_mum_icinde_dolmaz():
+    p = SwapPiyasa(); m = Motor(":memory:", p)
+    t0 = SALI + 10 * 3600000; p.t = t0
+    tek = m.hesap_olustur(ad="T", tur="tekrar", maliyet=SIFIR)
+    m.tekrar_mumlar(tek["id"], "EURUSD", EURUSD, [mum(t0, 1.1, 1.1, 1.1, 1.1)], DK, spread=0.0)
+    e, _ = m.emir_ver(tek["id"], "EURUSD", EURUSD, "al", "limit", 0.1, fiyat=1.09500, sure="tarih", bitis=t0 + DK + 10000)
+    m.tekrar_mumlar(tek["id"], "EURUSD", EURUSD, [mum(t0 + DK, 1.1, 1.1, 1.09, 1.1)], DK)
+    kontrol("K28: süresi mumun içinde dolan emir sonradan dolmaz", not any(x["hesap"] == tek["id"] for x in m.pozisyonlar.values()))
+
+
+def test_d_k30_kotumser_yol_spread():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", maliyet=SIFIR)
+    p.ayarla("BTCUSDT", 1000.0, 1000.0)
+    poz, _ = m.emir_ver(h["id"], "BTCUSDT", BTC_SPOT, "al", "piyasa", 1.0, sl=990.0, tp=1005.0)
+    t = (p.t // DK + 1) * DK
+    # Düşen mum: varsayılan yol O→H→L→C. Dip 990,5 ama bid = 990,5 − 1 (yarım spread) = 989,5: zarar kes de bu mumda
+    m.telafi({"BTCUSDT": [mum(t, 1000.0, 1010.0, 990.5, 995.0, 2.0)]})
+    nedenler = [i["neden"] for i in m.gecmis(h["id"])]
+    kontrol("K30: kötümser modda spread'le değen zarar kes önce sayılır", nedenler == ["sl"], nedenler)
+
+
+def test_d_k16_k7_tekrar():
+    p = SwapPiyasa(); m = Motor(":memory:", p)
+    t0 = SALI + 10 * 3600000; p.t = t0
+    tek = m.hesap_olustur(ad="T", tur="tekrar", maliyet=SIFIR)
+    GBPUSD = {**EURUSD, "karPara": "USD", "marjinPara": "GBP", "tabanPara": "GBP"}
+    m.tekrar_mumlar(tek["id"], "GBPUSD", GBPUSD, [mum(t0, 1.25, 1.25, 1.25, 1.25)], DK, spread=0.0)
+    p.kurlar[("GBP", "USD")] = 1.40  # bugünün canlı kuru
+    with m._baglam(tek["id"]):
+        k = m.kur("GBP", "USD")
+    kontrol("K7: tekrar hesabında kur tekrarın kendi fiyatından", yakin(k, 1.25), k)
+    m.tekrar_mumlar(tek["id"], "GBPUSD", GBPUSD, [mum(t0 + 5 * DK, 1.25, 1.25, 1.25, 1.25)], DK)
+    m.tekrar_mumlar(tek["id"], "EURGBP", EURGBP, [mum(t0 + 2 * DK, 0.85, 0.85, 0.85, 0.85), mum(t0 + 3 * DK, 0.85, 0.85, 0.85, 0.85)], DK, spread=0.0)
+    kontrol("K16: geride kalan grafiğin atlanan mumları sayılır", m.son_atlanan == 2, m.son_atlanan)
+
+
+
+def test_d_k22_k20_cfd_kisayolu_ve_fonlama_araligi():
+    m, p = yeni_motor()
+    h = m.hesap_olustur(ad="A", maliyet=SIFIR)
+    JP225 = {"kaynak": "mt5", "sinif": "endeks", "hesapModu": 2, "sozlesme": 1.0, "min": 0.1, "adim": 0.1, "tick": 1.0, "ondalik": 0, "karPara": "JPY", "marjinPara": "USD", "birim": "lot"}
+    p.kurlar[("USD", "JPY")] = 150.0
+    p.ayarla("JP225", 38000.0, 38000.0)
+    poz, _ = m.emir_ver(h["id"], "JP225", JP225, "al", "piyasa", 1.0)
+    p.ayarla("JP225", 38100.0, 38100.0)
+    kar = m.ozet(h["id"])["pozisyonlar"][poz["id"]]["kar"]
+    kontrol("K22: JPY kârlı endeks CFD'sinde 100 puan = 100 JPY = 0,67 USD (fiyata bölünmez)", yakin(kar, 100 / 150, 1e-2), kar)
+    class Dort(SwapPiyasa):
+        def fonlama_araligi(self, s): return 4 * 3600000
+    q = Dort(); m2 = Motor(":memory:", q)
+    h2 = m2.hesap_olustur(ad="V", maliyet=SIFIR)
+    q.t = SALI + 4 * 3600000 - 30000; q.ayarla("BTCUSDT.P", 50000.0, 50000.0); q.fon["BTCUSDT.P"] = 0.0001
+    v, _ = m2.emir_ver(h2["id"], "BTCUSDT.P", BTC_VADELI, "al", "piyasa", 0.1)
+    q.t = SALI + 4 * 3600000 + 60000; m2.zaman_gecti()
+    kontrol("K20: 4 saatlik sözleşmede 04:00 fonlaması alınır", yakin(m2.pozisyonlar[v["id"]]["swap"], -0.5), m2.pozisyonlar[v["id"]]["swap"])
 
 def test_emir_gonderme_yok():
     """Sunucu kodunda emir gönderen hiçbir MT5 ya da Binance çağrısı olmamalı."""

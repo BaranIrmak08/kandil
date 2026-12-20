@@ -84,7 +84,8 @@ export function ort(tip, s, n, hacim) {
 
 // ---------- Pencere istatistikleri ----------
 // math.sum: pencerede na varsa na
-export function toplam(s, n) { n = tam(n); const o = bos(s.length); let t = 0, nanSay = 0; for (let i = 0; i < s.length; i++) { if (na(s[i])) nanSay++; else t += s[i]; if (i >= n) { if (na(s[i - n])) nanSay--; else t -= s[i - n]; } if (i >= n - 1 && !nanSay) o[i] = t; } return o; }
+// Penceredeki sıfır olmayan eleman sayılır: hepsi sıfırsa sonuç tam 0 (kayan toplamın yuvarlama artığı CMF'de uydurma değer üretiyordu, R16)
+export function toplam(s, n) { n = tam(n); const o = bos(s.length); let t = 0, nanSay = 0, dolu = 0; for (let i = 0; i < s.length; i++) { if (na(s[i])) nanSay++; else { t += s[i]; if (s[i] !== 0) dolu++; } if (i >= n) { const c = s[i - n]; if (na(c)) nanSay--; else { t -= c; if (c !== 0) dolu--; } } if (!dolu) t = 0; if (i >= n - 1 && !nanSay) o[i] = t; } return o; }
 // ta.cum: başlangıçtan beri toplam (na eklenmez)
 export function cum(s) { let t = 0; return s.map(v => (t += na(v) ? 0 : v)); }
 // ta.stdev (biased=true: n'ye böler, TradingView varsayılanı)
@@ -115,11 +116,11 @@ export function linreg(s, n, ofset = 0) {
 }
 
 // ---------- Değişim ve fiyat ----------
-export function change(s, n = 1) { return s.map((v, i) => (i - n >= 0 ? v - s[i - n] : NA)); }
+export function change(s, n = 1) { n = tam(n); return s.map((v, i) => (i - n >= 0 ? v - s[i - n] : NA)); }  // tam(): negatif uzunluk geleceği okutuyordu (R25)
 export const mom = change;
-export function roc(s, n) { return s.map((v, i) => (i - n >= 0 ? bolSonuc(100 * (v - s[i - n]), s[i - n]) : NA)); }
-export function rising(s, n) { return s.map((v, i) => { if (i < n) return false; for (let j = 1; j <= n; j++) if (!(v > s[i - j])) return false; return true; }); }
-export function falling(s, n) { return s.map((v, i) => { if (i < n) return false; for (let j = 1; j <= n; j++) if (!(v < s[i - j])) return false; return true; }); }
+export function roc(s, n) { n = tam(n); return s.map((v, i) => (i - n >= 0 ? bolSonuc(100 * (v - s[i - n]), s[i - n]) : NA)); }
+export function rising(s, n) { n = tam(n); return s.map((v, i) => { if (i < n) return false; for (let j = 1; j <= n; j++) if (!(v > s[i - j])) return false; return true; }); }
+export function falling(s, n) { n = tam(n); return s.map((v, i) => { if (i < n) return false; for (let j = 1; j <= n; j++) if (!(v < s[i - j])) return false; return true; }); }
 // ta.tr(handle_na): ilk çubukta handle_na=true ise yüksek-düşük, değilse na
 export function tr(m, naIsle = false) {
   return m.high.map((h, i) => (i === 0 ? (naIsle ? h - m.low[0] : NA) : Math.max(h - m.low[i], Math.abs(h - m.close[i - 1]), Math.abs(m.low[i] - m.close[i - 1]))));

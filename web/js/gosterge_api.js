@@ -72,28 +72,59 @@ function seanslar(m, kaynak) {
 // son çubukta oluşmakta olan dış çubuk. Tekrar oynatmada veri tekrar noktasında kesilir, oluşmakta olan dış çubuk
 // o ana kadarki mumlardan yeniden kurulur; böylece gösterge geleceği göremez.
 const disOnbellek = new Map();
-const disKapanis = (liste, j, ms, ay) => {
-  const tahmini = liste[j].t + (ay ? ms * 1.04 : ms);
-  return j + 1 < liste.length ? Math.min(liste[j + 1].t, tahmini) : tahmini;
-};
-async function disGetir(ad, tf, n, sinir, cubukTf) {
-  const liste = await veri.mumlar(ad, tf, sinir, n);
-  if (!sinir || !liste.length) return liste;
-  const ms = TF[tf]?.ms || 6e4, son = liste.at(-1);
-  if (son.t + ms <= sinir) return liste;
-  // Sınırda oluşmakta olan çubuk: kaynaktaki tamamlanmış hâli geleceği içerir, sınıra kadarki küçük mumlardan kur
-  const kucuk = (await veri.mumlar(ad, cubukTf, sinir, Math.ceil(ms / (TF[cubukTf]?.ms || 6e4)) + 2)).filter(x => x.t >= son.t && x.t < sinir);
-  if (!kucuk.length) return liste.slice(0, -1);
-  const kismi = { t: son.t, o: kucuk[0].o, h: Math.max(...kucuk.map(x => x.h)), l: Math.min(...kucuk.map(x => x.l)), c: kucuk.at(-1).c, v: kucuk.reduce((a, x) => a + x.v, 0) };
-  return liste.slice(0, -1).concat(kismi);
+// Dış çubuğun bitişi: sonraki çubuğun açılışı biliniyorsa o. Yoksa takvimle: ay sabit 30 gün değil (31 günlük ayda son gün
+// tam ay görünüyordu, R3) ve MT5 aylık mumu önceki ayın son günü 21:00/22:00 UTC'de açılır (P3-ek). Ay ve haftada yaz saati
+// ve kurum saati farkına karşı 3 saat pay: çubuk erken "kapandı" sayılıp geleceği göstermesin.
+const SAAT = 36e5;
+function cubukBitis(t, tf, sonraki) {
+  if (sonraki != null) return sonraki;
+  const b = tf.slice(-1), n = parseInt(tf) || 1;
+  if (b === "M") { const d = new Date(t + 3 * 864e5), bas = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1) + (t - bas) + 3 * SAAT; }
+  if (b === "w") return t + n * 6048e5 + SAAT;
+  return t + (TF[tf]?.ms || 6e4);
 }
+// [bas, sinir) aralığındaki işlemlerden kısmi çubuk: yalnızca sınırdan önce KAPANMIŞ 1 saatlik mumlar, uçlar 1 dakikalık
+// mumlarla. Grafiğin kendi zaman dilimindeki mumlar kullanılmaz: dış sembolün mumları başka saatte açılınca (XAU 4s 09:00
+// ↔ BTC 4s 08:00) sınırdan önce açılıp sonra kapanan mum tamamıyla girip 3 saat geleceği gösteriyordu (R2).
+async function kismiCubuk(getir, ad, bas, sinir) {
+  if (!(sinir > bas)) return null;
+  const saatler = (await getir(ad, "1h", sinir - 1, Math.ceil((sinir - bas) / SAAT) + 2)).filter(x => x.t >= bas && x.t + SAAT <= sinir);
+  const dakika = async (a, b) => b > a ? (await getir(ad, "1m", b - 1, Math.ceil((b - a) / 6e4) + 2)).filter(x => x.t >= a && x.t + 6e4 <= b) : [];
+  const parca = saatler.length
+    ? [...await dakika(bas, saatler[0].t), ...saatler, ...await dakika(saatler.at(-1).t + SAAT, sinir)]
+    : await dakika(bas, sinir);
+  if (!parca.length) return null;
+  parca.sort((x, y) => x.t - y.t);
+  return { t: bas, o: parca[0].o, h: Math.max(...parca.map(x => x.h)), l: Math.min(...parca.map(x => x.l)), c: parca.at(-1).c, v: parca.reduce((a, x) => a + (x.v || 0), 0) };
+}
+async function disGetir(ad, tf, n, sinir) {
+  if (!sinir) return veri.mumlar(ad, tf, null, n);
+  // Sınırda açılan çubuk (tamamen gelecek) gelmesin; yoksa sınırdan önceki oluşmakta olan çubuk tam sanılıyordu
+  const liste = (await veri.mumlar(ad, tf, sinir - 1, n)).filter(x => x.t < sinir);
+  if (!liste.length) return liste;
+  const son = liste.at(-1);
+  if (cubukBitis(son.t, tf, null) <= sinir) return liste;
+  // Sınırda oluşmakta olan çubuk: kaynaktaki tamamlanmış hâli geleceği içerir, sınıra kadarki mumlardan kur
+  const kismi = await kismiCubuk((a, t, b, k) => veri.mumlar(a, t, b, k), ad, son.t, sinir);
+  return kismi ? liste.slice(0, -1).concat(kismi) : liste.slice(0, -1);
+}
+// Tekrar kesme sınırı: grafikteki son çubuğun gerçek kapanışı (sonraki çubuğun açılışı). Bilinmiyorsa takvimle, erken
+// tarafta kalarak (1M sabit 30 gün sayılınca Şubat'ta sınır 3 Mart oluyor, Mart mumu içeri giriyordu, P3-ek)
+export function tekrarSiniri(h, t) {
+  const sonraki = h.tekrar?.tam?.find(x => x.timestamp > t);
+  if (sonraki) return sonraki.timestamp;
+  const tf = h.tf, b = tf.slice(-1);
+  return b === "M" ? cubukBitis(t, tf, null) - 6 * SAAT : b === "w" ? cubukBitis(t, tf, null) - 2 * SAAT : t + (TF[tf]?.ms || 6e4);
+}
+const disKapanis = (liste, j, tf) => Math.min(liste[j + 1]?.t ?? Infinity, cubukBitis(liste[j].t, tf, null));
 async function disVeri(ad, tf, m, h) {
-  const cms = TF[h.tf]?.ms || 6e4, sinir = h.tekrar && m.n ? m.time[m.n - 1] + cms : null;
+  const cms = TF[h.tf]?.ms || 6e4, sinir = h.tekrar && m.n ? tekrarSiniri(h, m.time[m.n - 1]) : null;
   const anahtar = `${ad}|${tf}|${sinir || ""}`, simdi = Date.now();
   let k = disOnbellek.get(anahtar);
-  if (!k || simdi - k.zaman > 15e3) {
-    const n = Math.min(5000, Math.max(300, Math.ceil(((m.time.at(-1) - m.time[0]) / (TF[tf]?.ms || 6e4)) + 50)));
-    k = { zaman: simdi, is: disGetir(ad, tf, n, sinir, h.tf) }; disOnbellek.set(anahtar, k);
+  const n0 = Math.ceil(((m.time.at(-1) - m.time[0]) / (TF[tf]?.ms || 6e4)) + 50);
+  const n = Number.isFinite(n0) ? Math.min(5000, Math.max(300, n0)) : 300;  // grafik henüz boşken NaN gidiyordu
+  if (!k || simdi - k.zaman > 15e3 || k.n < n) {  // kısa liste uzun geçmiş isteyen grafiğe verilmesin (R12)
+    k = { zaman: simdi, n, is: disGetir(ad, tf, n, sinir) }; disOnbellek.set(anahtar, k);
     if (disOnbellek.size > 60) disOnbellek.delete(disOnbellek.keys().next().value);
   }
   const liste = await k.is, ms = TF[tf]?.ms || 6e4, ay = tf.endsWith("M");
@@ -102,10 +133,11 @@ async function disVeri(ad, tf, m, h) {
     const t = m.time[i];
     if (i < m.n - 1) {
       // Geçmiş çubuk: kapanışı bu çubuğun kapanışından sonra olmayan en son dış çubuk
-      while (j + 1 < liste.length && disKapanis(liste, j + 1, ms, ay) <= t + cms) j++;
+      while (j + 1 < liste.length && disKapanis(liste, j + 1, tf) <= m.time[i + 1]) j++;  // bu çubuğun kapanışı = sonrakinin açılışı
     } else {
-      // Son çubuk: o anda açık olan dış çubuk (canlıda oluşmakta olan, tekrar oynatmada yeniden kurulan)
-      while (j + 1 < liste.length && liste[j + 1].t <= t) j++;
+      // Son çubuk: o anda açık olan dış çubuk (canlıda oluşmakta olan, tekrar oynatmada yeniden kurulan). Küçük dilimde
+      // grafik çubuğu içinde açılan en son dış çubuk (1s grafikte 15d: 10:00 değil 10:45) (R5). Tekrarda liste zaten sınırda kesik.
+      while (j + 1 < liste.length && liste[j + 1].t < t + cms) j++;
     }
     const x = j >= 0 ? liste[j] : null;
     o.open.push(x ? x.o : NA); o.high.push(x ? x.h : NA); o.low.push(x ? x.l : NA); o.close.push(x ? x.c : NA); o.volume.push(x ? x.v : NA); o.time.push(x ? x.t : NA);
@@ -257,9 +289,16 @@ async function hesapla(ind, liste) {
   const orn = ORNEKLER.get(ind.extendData?.uid); if (!orn) return liste.map(() => ({}));
   const t = TANIMLAR[orn.id]; if (!t) return liste.map(() => ({}));
   const m = mumHazirla(liste), h = orn.h, c = cizici();
+  const hesapNo = (orn._hesapNo = (orn._hesapNo || 0) + 1);
+  const basDurum = { tekrar: h.tekrar, nesil: h.nesil };  // hesap sürerken tekrar bittiyse alarm denetlenmez (P5)  // geç biten eski hesap yeninin üstüne yazmasın (R6)
   let hesapBitti; const soz = orn._hesapSozu = new Promise(r => (hesapBitti = r));
   const g = {};
-  for (const [k, d] of Object.entries(t.girdiler)) { const v = orn.girdi[k] ?? d.v; g[k] = d.tip === "kaynak" ? await kaynakSerisi(orn, v, m) : v; g["_" + k] = v; }
+  for (const [k, d] of Object.entries(t.girdiler)) {
+    let v = orn.girdi[k] ?? d.v;
+    // Negatif ya da kesirli uzunluk Momentum/ROC'a geleceği okutuyordu: sınırlara kırp, tam sayı girdisini yuvarla (R25)
+    if (d.tip === "sayi" && typeof v === "number") { if (d.min != null) v = Math.max(d.min, v); if (d.max != null) v = Math.min(d.max, v); if ((d.adim ?? 1) >= 1 && Number.isInteger(d.v)) v = Math.round(v); }
+    g[k] = d.tip === "kaynak" ? await kaynakSerisi(orn, v, m) : v; g["_" + k] = v;
+  }
   const baglam = {
     mum: m, g, ta, ciz: c, renk, n: m.n,
     sembol: { ad: h.s?.ad, kaynak: h.s?.kaynak, ondalik: h.s?.ondalik, tur: h.s?.tur, aciklama: h.s?.aciklama },
@@ -277,10 +316,11 @@ async function hesapla(ind, liste) {
     console.warn(`Gösterge hatası (${t.ad}):`, e);
     orn.olay?.("hata", orn.hata, e);
   }
+  if (hesapNo !== orn._hesapNo) { hesapBitti(); return liste.map(() => ({})); }
   orn.sonuc = { kayit: c.kayit, m };
   orn.damga = (orn.damga || 0) + 1; // üstündeki göstergeler bununla güncel olup olmadıklarını anlar
   hesapBitti(); if (orn._hesapSozu === soz) orn._hesapSozu = null;
-  alarmKontrol(orn);
+  if (h.tekrar === basDurum.tekrar && h.nesil === basDurum.nesil) alarmKontrol(orn);
   // Fiyat ekseni aralığı için çizgi değerleri ve yatay seviyeler sonuca konur
   const K = c.kayit, cizgiler = K.cizgiler, yataylar = K.yataylar.filter(y => !orn.stil[y.ad]?.gizli);
   const anahtarlar = cizgiler.map((_, i) => "p" + i).concat(yataylar.map((_, i) => "y" + i)).join(",");
@@ -304,13 +344,18 @@ async function hesapla(ind, liste) {
 function alarmKontrol(orn) {
   const K = orn.sonuc.kayit, son = orn.sonuc.m.n - 1, zaman = orn.sonuc.m.time[son];
   if (!K.alarmlar.length || son < 0) return;
+  // Her sembol/zaman diliminin ilk hesabında koşulu zaten doğru olan alarmlar yalnızca işaretlenir: açılışta ve sembol
+  // değişince aynı çubuk için yeniden çalmasın; anahtarda sembol ve zaman dilimi de var (R11)
+  const sk = `${orn.h?.s?.ad}|${orn.h?.tf}`, ilkHesap = !(orn._alarmHazir ||= new Set()).has(sk);
+  orn._alarmHazir.add(sk);
   for (const a of K.alarmlar) {
-    if (!orn.alarm?.[a.mesaj]) continue;
+    if (!orn.alarm?.[a.anahtar || a.mesaj]) continue;
     const v = Array.isArray(a.kosul) ? a.kosul[son] : a.kosul;
     if (!v || Number.isNaN(v)) continue;
-    const anahtar = a.mesaj + "|" + zaman;
+    const anahtar = `${sk}|${a.anahtar || a.mesaj}|${zaman}`;
     if (orn._calanlar?.has(anahtar)) continue;
     (orn._calanlar ||= new Set()).add(anahtar);
+    if (ilkHesap) continue;
     orn.olay?.("alarm", a.mesaj);
   }
 }
@@ -421,7 +466,8 @@ function ciz(orn, { ctx, chart, bounding, xAxis, yAxis }) {
     const s = stil[sk.ad] || {}; if (s.gizli) continue;
     const boy = BOYUT[sk.boyut] || +sk.boyut || 8, kayma = sk.kayma || 0;
     for (let i = ilk; i <= Math.min(n - 1 + kayma, sonG); i++) {
-      const j = i - kayma, k = deger(sk.kosul, j); if (!k || Number.isNaN(k)) continue;
+      const j = i - kayma, k = deger(sk.kosul, j);
+      if (sk.konum === "fiyat" ? (k == null || k === false || Number.isNaN(k)) : (!k || Number.isNaN(k))) continue;  // fiyat konumunda 0 geçerli (R15)
       const c = s.renk || rengiCoz(sk.renk, j); if (!c) continue;
       const px = X(i);
       let py;
